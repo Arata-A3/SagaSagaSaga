@@ -1,0 +1,924 @@
+'use strict';
+// ゲームの進行・描画・入力
+
+const APP_VERSION = '0.1';
+const SAVE_KEY = 'sss_save';
+const SETTINGS_KEY = 'sss_settings';
+const SAVE_VERSION = 1;
+const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+let OVERLAY_GUARD_MS = 400;
+
+const $ = (s) => document.querySelector(s);
+const canvas = $('#map');
+const ctx = canvas.getContext('2d');
+let tile = 40, dpr = 1;
+const colors = {};
+let settings = loadSettings();
+let game = null;
+const ui = {
+    mode: 'title', sel: null, origin: null, reach: null, action: null, targets: [], target: null,
+    danger: false, inspect: null, focus: null, cursor: null, hover: null, hoverUnit: null, combat: null,
+};
+let floats = [];
+let resetting = false;
+
+const key = (x, y) => y * COLS + x;
+const unkey = (k) => [k % COLS, Math.floor(k / COLS)];
+const inMap = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const manhattan = (ax, ay, bx, by) => Math.abs(ax - bx) + Math.abs(ay - by);
+const terrAt = (x, y) => TERRAIN[MAP_ROWS[y][x]];
+const speedMul = () => (settings.speed === 'fast' ? 0.45 : 1);
+const wait = (ms) => new Promise(r => setTimeout(r, ms * speedMul()));
+const living = (team) => game.units.filter(u => u.alive && (!team || u.team === team));
+const unitAt = (x, y) => game.units.find(u => u.alive && u.x === x && u.y === y) || null;
+const mov = (u) => CLASSES[u.cls].mov;
+const costAt = (u, x, y) => terrAt(x, y).cost[CLASSES[u.cls].move];
+
+// ---------- アイコン ----------
+function iconSvg(name) {
+    return `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON_PATHS[name]}"/></svg>`;
+}
+function fillIcons(root = document) {
+    root.querySelectorAll('[data-icon]').forEach(el => { if (!el.firstElementChild) el.innerHTML = iconSvg(el.dataset.icon); });
+}
+const pathCache = {};
+const iconPath = (name) => pathCache[name] || (pathCache[name] = new Path2D(ICON_PATHS[name]));
+
+// ---------- 設定と明るさ ----------
+function loadSettings() {
+    const d = { appearance: 'system', speed: 'normal' };
+    try {
+        const p = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+        if (['system', 'light', 'dark'].includes(p.appearance)) d.appearance = p.appearance;
+        if (['normal', 'fast'].includes(p.speed)) d.speed = p.speed;
+    } catch (e) { }
+    return d;
+}
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { } }
+function readColors() {
+    const cs = getComputedStyle(document.documentElement);
+    ['bg', 'text', 'blue', 'blue2', 'red', 'red2', 'gray', 'gray2', 'hp', 'hpBack', 't-plain', 't-grass', 't-forest', 't-hill', 't-water', 't-wave',
+        't-bridge', 't-fort', 't-gate', 't-mark', 'move', 'attack', 'heal', 'danger', 'grid', 'cursor']
+        .forEach(n => { colors[n] = cs.getPropertyValue('--' + n).trim(); });
+}
+function applyTheme() {
+    const r = document.documentElement;
+    if (settings.appearance === 'system') delete r.dataset.theme; else r.dataset.theme = settings.appearance;
+    readColors();
+    const meta = $('meta[name="theme-color"]');
+    if (meta) meta.content = colors.bg;
+    document.querySelectorAll('[data-appearance]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.appearance === settings.appearance)));
+    document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.speed === settings.speed)));
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+
+// ---------- セーブ ----------
+function makeUnit(d) {
+    const u = JSON.parse(JSON.stringify(d));
+    u.hp = u.s.hp; u.exp = 0; u.acted = false; u.alive = true;
+    return u;
+}
+function newGame() {
+    game = { saveVersion: SAVE_VERSION, appVersion: APP_VERSION, turn: 1, phase: 'player', over: null, units: UNIT_DEFS.map(makeUnit) };
+}
+function saveGame() {
+    if (resetting || !game) return;
+    try {
+        if (game.over) localStorage.removeItem(SAVE_KEY);
+        else localStorage.setItem(SAVE_KEY, JSON.stringify(game));
+    } catch (e) { console.error(e); }
+}
+function readSave() {
+    let raw = null;
+    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { }
+    if (!raw) return null;
+    try {
+        const p = JSON.parse(raw);
+        if (!p || !Array.isArray(p.units) || !p.units.length) throw new Error('invalid save');
+        return sanitize(p);
+    } catch (e) {
+        try { localStorage.setItem(SAVE_KEY + '_corrupted', raw); localStorage.removeItem(SAVE_KEY); } catch (_) { }
+        return null;
+    }
+}
+function sanitize(p) {
+    const units = UNIT_DEFS.map(d => {
+        const u = makeUnit(d);
+        const s = p.units.find(v => v && v.id === d.id);
+        if (!s) return u;
+        ['lv', 'exp', 'hp', 'x', 'y'].forEach(k => { if (Number.isFinite(s[k])) u[k] = s[k]; });
+        if (s.s) STAT_KEYS.forEach(k => { if (Number.isFinite(s.s[k])) u.s[k] = s.s[k]; });
+        u.lv = clamp(u.lv | 0, 1, MAX_LV);
+        u.exp = clamp(u.exp | 0, 0, 99);
+        u.hp = clamp(u.hp | 0, 0, u.s.hp);
+        u.acted = !!s.acted;
+        u.alive = s.alive !== false && u.hp > 0;
+        if (!inMap(u.x, u.y)) { u.x = d.x; u.y = d.y; }
+        return u;
+    });
+    const lord = units.find(u => u.lord);
+    if (!lord.alive || !units.find(u => u.boss).alive) throw new Error('finished save');
+    return {
+        saveVersion: SAVE_VERSION, appVersion: APP_VERSION, turn: Number.isFinite(p.turn) ? Math.max(1, p.turn | 0) : 1,
+        phase: p.phase === 'enemy' ? 'enemy' : 'player', over: null, units,
+    };
+}
+window.addEventListener('beforeunload', () => saveGame());
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
+
+// ---------- 移動範囲 ----------
+function reachable(u, limit = mov(u)) {
+    const dist = new Map([[key(u.x, u.y), 0]]);
+    const prev = new Map();
+    const open = [[0, u.x, u.y]];
+    while (open.length) {
+        open.sort((a, b) => a[0] - b[0]);
+        const [d, x, y] = open.shift();
+        if (d > dist.get(key(x, y))) continue;
+        for (const [dx, dy] of DIRS) {
+            const nx = x + dx, ny = y + dy;
+            if (!inMap(nx, ny)) continue;
+            const nd = d + costAt(u, nx, ny);
+            if (!(nd <= limit)) continue;
+            const o = unitAt(nx, ny);
+            if (o && o.team !== u.team) continue;
+            const k = key(nx, ny);
+            if (!dist.has(k) || nd < dist.get(k)) { dist.set(k, nd); prev.set(k, key(x, y)); open.push([nd, nx, ny]); }
+        }
+    }
+    const tiles = new Map();
+    for (const [k, d] of dist) {
+        const o = unitAt(...unkey(k));
+        if (!o || o === u) tiles.set(k, d);
+    }
+    return { tiles, prev, dist };
+}
+function pathTo(reach, u, x, y) {
+    const path = [];
+    let k = key(x, y);
+    const start = key(u.x, u.y);
+    while (k !== undefined && k !== start) { path.unshift(unkey(k)); k = reach.prev.get(k); }
+    path.unshift([u.x, u.y]);
+    return path;
+}
+function rangeTiles(x, y, w, out = new Set()) {
+    for (let dy = -w.max; dy <= w.max; dy++) {
+        for (let dx = -w.max; dx <= w.max; dx++) {
+            const r = Math.abs(dx) + Math.abs(dy);
+            if (r >= w.min && r <= w.max && inMap(x + dx, y + dy)) out.add(key(x + dx, y + dy));
+        }
+    }
+    return out;
+}
+function dangerTiles(list) {
+    const set = new Set();
+    for (const e of list) {
+        const w = WEAPONS[e.weapon];
+        const from = e.ai === 'hold' ? [key(e.x, e.y)] : [...reachable(e).tiles.keys()];
+        for (const k of from) rangeTiles(...unkey(k), w, set);
+    }
+    return set;
+}
+
+// ---------- 戦闘の計算 ----------
+function calc(a, d, r, dTerr = terrAt(d.x, d.y)) {
+    const w = WEAPONS[a.weapon];
+    if (w.staff || r < w.min || r > w.max) return null;
+    return {
+        dmg: Math.max(0, a.s.str + w.might - (d.s.def + dTerr.def)),
+        hit: clamp(a.s.skl * 2 + Math.floor(a.s.lck / 2) + w.hit - (d.s.spd * 2 + d.s.lck + dTerr.avoid), 0, 100),
+        crit: clamp(Math.floor(a.s.skl / 2) + w.crit - d.s.lck, 0, 100),
+        doubles: a.s.spd >= d.s.spd + 4,
+    };
+}
+function expFor(p, e, killed, didDamage) {
+    if (p.lv >= MAX_LV) return 0;
+    const diff = e.lv + (e.boss ? 3 : 0) - p.lv;
+    let x = didDamage ? Math.max(1, 10 + diff * 2) : 1;
+    if (killed) x += Math.max(5, 20 + diff * 3) + (e.boss ? 30 : 0);
+    return Math.min(100, x);
+}
+
+// ---------- 演出 ----------
+function tween(dur, fn) {
+    return new Promise(res => {
+        const t0 = performance.now();
+        const total = Math.max(1, dur * speedMul());
+        const step = (now) => {
+            const k = Math.min(1, (now - t0) / total);
+            fn(k);
+            if (k < 1) requestAnimationFrame(step); else res();
+        };
+        requestAnimationFrame(step);
+    });
+}
+async function animateMove(u, path) {
+    for (let i = 1; i < path.length; i++) {
+        const [fx, fy] = path[i - 1], [tx, ty] = path[i];
+        await tween(70, k => { u.ax = fx + (tx - fx) * k; u.ay = fy + (ty - fy) * k; });
+    }
+    const [lx, ly] = path[path.length - 1];
+    u.x = lx; u.y = ly; delete u.ax; delete u.ay;
+}
+async function lunge(a, d) {
+    const dx = Math.sign(d.x - a.x) * 0.3, dy = Math.sign(d.y - a.y) * 0.3;
+    await tween(180, k => { const s = Math.sin(k * Math.PI); a.ox = dx * s; a.oy = dy * s; });
+    a.ox = 0; a.oy = 0;
+}
+function addFloat(x, y, text, kind) { floats.push({ x, y, text, kind, t0: performance.now() }); }
+function banner(title, sub, team) {
+    const b = $('#banner');
+    b.className = 'banner show ' + team;
+    b.innerHTML = `<b>${title}</b><span>${sub}</span>`;
+    return wait(1000).then(() => { b.className = 'banner'; });
+}
+
+// ---------- 重ねて出す画面 ----------
+const overlayOpened = new Map();
+function showOverlay(sel) { const el = $(sel); el.hidden = false; overlayOpened.set(el, performance.now()); }
+function hideOverlay(sel) { $(sel).hidden = true; }
+document.querySelectorAll('.overlay').forEach(el => {
+    ['pointerdown', 'pointerup', 'click'].forEach(type => el.addEventListener(type, (e) => {
+        if (performance.now() - (overlayOpened.get(el) || 0) < OVERLAY_GUARD_MS) { e.preventDefault(); e.stopPropagation(); }
+    }, true));
+});
+
+// ---------- 戦闘 ----------
+async function strike(x, y, st) {
+    const hit = Math.random() * 100 < st.hit;
+    const crit = hit && Math.random() * 100 < st.crit;
+    await lunge(x, y);
+    let dmg = 0;
+    if (hit) {
+        dmg = st.dmg * (crit ? 3 : 1);
+        y.hp = Math.max(0, y.hp - dmg);
+        addFloat(y.x, y.y, crit ? `必殺 ${dmg}` : String(dmg), crit ? 'crit' : 'dmg');
+        y.flash = performance.now();
+    } else {
+        addFloat(y.x, y.y, 'ミス', 'miss');
+    }
+    renderPanel();
+    await wait(450);
+    return dmg;
+}
+async function killUnit(u) {
+    await tween(450, k => { u.fade = 1 - k; });
+    u.alive = false; delete u.fade;
+}
+async function doCombat(a, d) {
+    const r = manhattan(a.x, a.y, d.x, d.y);
+    const A = calc(a, d, r), D = calc(d, a, r);
+    const seq = [[a, d, A]];
+    if (D) seq.push([d, a, D]);
+    if (A.doubles) seq.push([a, d, A]);
+    if (D && D.doubles) seq.push([d, a, D]);
+    const dealt = { [a.id]: false, [d.id]: false };
+    ui.combat = { a, d };
+    renderPanel();
+    await wait(250);
+    for (const [x, y, st] of seq) {
+        if (x.hp <= 0 || y.hp <= 0) break;
+        if (await strike(x, y, st) > 0) dealt[x.id] = true;
+    }
+    for (const u of [a, d]) if (u.hp <= 0) await killUnit(u);
+    ui.combat = null;
+    const p = a.team === 'player' ? a : d, e = p === a ? d : a;
+    if (p.alive) await gainExp(p, expFor(p, e, !e.alive, dealt[p.id]));
+    checkOver();
+}
+async function doHeal(h, t) {
+    const amt = Math.min(t.s.hp - t.hp, WEAPONS[h.weapon].heal + h.s.mag);
+    t.hp += amt;
+    addFloat(t.x, t.y, `+${amt}`, 'heal');
+    renderPanel();
+    await wait(550);
+    await gainExp(h, 12);
+}
+async function gainExp(u, amt) {
+    if (amt <= 0 || u.lv >= MAX_LV) return;
+    addFloat(u.x, u.y, `EXP +${amt}`, 'exp');
+    u.exp += amt;
+    renderPanel();
+    await wait(600);
+    while (u.exp >= 100 && u.lv < MAX_LV) { u.exp -= 100; await levelUp(u); }
+    if (u.lv >= MAX_LV) u.exp = 0;
+}
+function rollGrowth(u) {
+    const gains = {};
+    STAT_KEYS.forEach(k => { gains[k] = Math.random() * 100 < (u.g[k] || 0) ? 1 : 0; });
+    if (!STAT_KEYS.some(k => gains[k])) gains.hp = 1;
+    return gains;
+}
+function levelUp(u) {
+    const gains = rollGrowth(u);
+    u.lv++;
+    STAT_KEYS.forEach(k => { u.s[k] += gains[k]; });
+    u.hp = Math.min(u.s.hp, u.hp + gains.hp);
+    $('#luTitle').textContent = `${u.name} Lv ${u.lv}`;
+    $('#luStats').innerHTML = STAT_KEYS.map(k =>
+        `<div class="${gains[k] ? 'up' : ''}"><span>${STAT_NAMES[k]}</span><b>${u.s[k]}</b><i>${gains[k] ? '+1' : ''}</i></div>`).join('');
+    showOverlay('#levelup');
+    return new Promise(res => { levelUpDone = () => { hideOverlay('#levelup'); levelUpDone = null; res(); }; });
+}
+let levelUpDone = null;
+$('#levelup').addEventListener('click', () => { if (levelUpDone) levelUpDone(); });
+
+function checkOver() {
+    if (game.over) return true;
+    const lord = game.units.find(u => u.lord), boss = game.units.find(u => u.boss);
+    if (!lord.alive) game.over = 'lose';
+    else if (!boss.alive) game.over = 'win';
+    if (game.over) { saveGame(); showResult(); return true; }
+    return false;
+}
+function showResult() {
+    ui.mode = 'over';
+    const win = game.over === 'win';
+    $('#resultTitle').textContent = win ? '勝利' : '敗北';
+    $('#resultTitle').className = win ? 'win' : 'lose';
+    $('#resultText').textContent = win ? `${game.turn} ターンで砦を取り戻した` : 'リオが倒れた';
+    renderAll();
+    showOverlay('#result');
+}
+
+// ---------- 自軍の番 ----------
+function clearSel() {
+    ui.sel = null; ui.origin = null; ui.reach = null; ui.action = null; ui.targets = []; ui.target = null;
+}
+async function phaseHeal(team) {
+    let any = false;
+    for (const u of living(team)) {
+        const h = terrAt(u.x, u.y).heal;
+        if (h && u.hp < u.s.hp) {
+            const amt = Math.min(u.s.hp - u.hp, Math.ceil(u.s.hp * h / 100));
+            u.hp += amt; addFloat(u.x, u.y, `+${amt}`, 'heal'); any = true;
+        }
+    }
+    if (any) { renderPanel(); await wait(650); }
+}
+async function beginPlayerPhase(fresh) {
+    game.phase = 'player';
+    ui.mode = 'busy'; clearSel(); renderAll();
+    if (fresh) living('player').forEach(u => { u.acted = false; });
+    await banner(`ターン ${game.turn}`, '自軍の番', 'player');
+    if (fresh) await phaseHeal('player');
+    saveGame();
+    ui.mode = 'idle';
+    renderAll();
+}
+function selectUnit(u) {
+    clearSel();
+    ui.sel = u; ui.origin = { x: u.x, y: u.y }; ui.reach = reachable(u);
+    ui.mode = 'move'; ui.inspect = null; ui.focus = u;
+    renderAll();
+}
+async function moveSelected(x, y) {
+    const u = ui.sel;
+    ui.mode = 'busy'; renderAll();
+    await animateMove(u, pathTo(ui.reach, u, x, y));
+    ui.mode = 'action';
+    renderAll();
+}
+function actionsFor(u) {
+    const w = WEAPONS[u.weapon];
+    const list = [];
+    if (w.staff) {
+        const t = living('player').filter(v => v !== u && v.hp < v.s.hp && manhattan(u.x, u.y, v.x, v.y) === 1);
+        if (t.length) list.push({ id: 'heal', label: '回復', icon: 'heart', targets: t });
+    } else {
+        const t = living('enemy').filter(e => calc(u, e, manhattan(u.x, u.y, e.x, e.y)));
+        if (t.length) list.push({ id: 'attack', label: '攻撃', icon: CLASSES[u.cls].icon, targets: t });
+    }
+    list.push({ id: 'wait', label: '待機', icon: 'check' });
+    return list;
+}
+function chooseAction(id) {
+    const a = actionsFor(ui.sel).find(v => v.id === id);
+    if (!a) return;
+    if (id === 'wait') return finishUnit(ui.sel);
+    ui.action = id; ui.targets = a.targets; ui.target = a.targets.length === 1 ? a.targets[0] : null;
+    ui.mode = ui.target ? 'confirm' : 'target';
+    renderAll();
+}
+async function execute() {
+    const u = ui.sel, t = ui.target;
+    if (!u || !t) return;
+    ui.mode = 'busy'; renderAll();
+    if (ui.action === 'attack') await doCombat(u, t);
+    else await doHeal(u, t);
+    if (game.over) return;
+    finishUnit(u);
+}
+function finishUnit(u) {
+    if (u.alive) u.acted = true;
+    clearSel();
+    ui.focus = u.alive ? u : null;
+    saveGame();
+    if (!living('player').some(v => !v.acted)) { beginEnemyPhase(true); return; }
+    ui.mode = 'idle';
+    renderAll();
+}
+function cancel() {
+    if (ui.mode === 'move') { clearSel(); ui.mode = 'idle'; }
+    else if (ui.mode === 'action') {
+        const u = ui.sel;
+        u.x = ui.origin.x; u.y = ui.origin.y;
+        ui.reach = reachable(u); ui.mode = 'move';
+    } else if (ui.mode === 'target' || ui.mode === 'confirm') {
+        ui.mode = 'action'; ui.action = null; ui.targets = []; ui.target = null;
+    } else if (ui.mode === 'idle') { ui.inspect = null; ui.danger = false; }
+    renderAll();
+}
+function onTap(x, y) {
+    if (!game || game.over) return;
+    const u = unitAt(x, y);
+    switch (ui.mode) {
+        case 'idle':
+            ui.cursor = { x, y };
+            if (u && u.team === 'player' && !u.acted) return selectUnit(u);
+            ui.inspect = u && u.team === 'enemy' && ui.inspect !== u ? u : null;
+            ui.focus = u;
+            return renderAll();
+        case 'move':
+            ui.cursor = { x, y };
+            if (u === ui.sel || (!u && ui.reach.tiles.has(key(x, y)))) return moveSelected(x, y);
+            if (u && u.team === 'player' && !u.acted) return selectUnit(u);
+            clearSel(); ui.mode = 'idle'; ui.focus = u;
+            ui.inspect = u && u.team === 'enemy' ? u : null;
+            return renderAll();
+        case 'target':
+        case 'confirm': {
+            const t = ui.targets.find(v => v.x === x && v.y === y);
+            if (!t) return;
+            if (ui.mode === 'confirm' && ui.target === t) return execute();
+            ui.target = t; ui.mode = 'confirm';
+            return renderAll();
+        }
+    }
+}
+
+// ---------- 敵の番 ----------
+async function beginEnemyPhase(fresh) {
+    game.phase = 'enemy';
+    ui.mode = 'busy'; clearSel(); ui.inspect = null; renderAll();
+    if (fresh) living('enemy').forEach(u => { u.acted = false; });
+    await banner(`ターン ${game.turn}`, '敵軍の番', 'enemy');
+    if (fresh) await phaseHeal('enemy');
+    saveGame();
+    for (const e of living('enemy')) {
+        if (game.over) return;
+        if (!e.alive || e.acted) continue;
+        ui.focus = e; renderPanel();
+        await enemyAct(e);
+        if (game.over) return;
+        e.acted = true;
+        saveGame();
+    }
+    game.turn++;
+    living('enemy').forEach(u => { u.acted = false; });
+    ui.focus = null;
+    await beginPlayerPhase(true);
+}
+function bestAttack(e, reach) {
+    let best = null;
+    for (const k of reach.tiles.keys()) {
+        const [tx, ty] = unkey(k);
+        for (const p of living('player')) {
+            const r = manhattan(tx, ty, p.x, p.y);
+            const A = calc(e, p, r);
+            if (!A || A.dmg <= 0) continue;
+            const D = calc(p, e, r, terrAt(tx, ty));
+            const times = A.doubles ? 2 : 1;
+            let score = A.dmg * A.hit / 100 * times + (A.dmg * times >= p.hp ? 50 : 0) + A.hit * 0.05;
+            if (D) score -= D.dmg * D.hit / 100 * (D.doubles ? 2 : 1) * 0.4;
+            score += terrAt(tx, ty).avoid * 0.05 - (reach.tiles.get(k) || 0) * 0.01;
+            if (!best || score > best.score) best = { x: tx, y: ty, target: p, score };
+        }
+    }
+    return best;
+}
+function approachTile(e) {
+    const full = reachable(e, 999);
+    const near = reachable(e);
+    const w = WEAPONS[e.weapon];
+    let goal = null, gd = Infinity;
+    for (const [k, d] of full.tiles) {
+        const [x, y] = unkey(k);
+        if (d < gd && living('player').some(p => { const r = manhattan(x, y, p.x, p.y); return r >= w.min && r <= w.max; })) { goal = k; gd = d; }
+    }
+    if (goal === null) return null;
+    let k = goal, pick = null;
+    while (k !== undefined) {
+        if (near.tiles.has(k) && (!pick || near.tiles.get(k) > near.tiles.get(pick))) pick = k;
+        k = full.prev.get(k);
+    }
+    return pick === null ? null : { tile: unkey(pick), reach: near };
+}
+async function enemyAct(e) {
+    const reach = e.ai === 'hold' ? { tiles: new Map([[key(e.x, e.y), 0]]), prev: new Map() } : reachable(e);
+    const plan = bestAttack(e, reach);
+    if (plan) {
+        if (plan.x !== e.x || plan.y !== e.y) await animateMove(e, pathTo(reach, e, plan.x, plan.y));
+        await wait(150);
+        await doCombat(e, plan.target);
+        return;
+    }
+    if (e.ai === 'charge') {
+        const a = approachTile(e);
+        if (a && (a.tile[0] !== e.x || a.tile[1] !== e.y)) { await animateMove(e, pathTo(a.reach, e, ...a.tile)); await wait(120); }
+    }
+}
+
+// ---------- 描画 ----------
+function resize() {
+    const wrap = $('#mapWrap');
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    tile = Math.max(16, Math.floor(Math.min(w / COLS, h / ROWS)));
+    dpr = window.devicePixelRatio || 1;
+    const cw = Math.round(COLS * tile * dpr), ch = Math.round(ROWS * tile * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    canvas.style.width = COLS * tile + 'px';
+    canvas.style.height = ROWS * tile + 'px';
+}
+function hash(x, y) { return ((x * 73856093) ^ (y * 19349663)) >>> 0; }
+function drawTerrain(x, y) {
+    const t = MAP_ROWS[y][x], s = tile, px = x * s, py = y * s;
+    const fill = (c) => { ctx.fillStyle = c; ctx.fillRect(px, py, s, s); };
+    ctx.lineWidth = Math.max(1, s / 22);
+    if (t === 'W' || t === 'B') {
+        fill(colors['t-water']);
+        ctx.strokeStyle = colors['t-wave'];
+        ctx.beginPath();
+        for (const fy of [0.32, 0.7]) {
+            const yy = py + s * fy, off = (hash(x, y) % 3) * 0.1;
+            ctx.moveTo(px + s * (0.12 + off), yy);
+            ctx.quadraticCurveTo(px + s * (0.3 + off), yy - s * 0.08, px + s * (0.48 + off), yy);
+        }
+        ctx.stroke();
+        if (t === 'B') {
+            ctx.fillStyle = colors['t-bridge'];
+            const vertical = x > 0 && MAP_ROWS[y][x - 1] === 'W';
+            if (vertical) ctx.fillRect(px + s * 0.18, py, s * 0.64, s); else ctx.fillRect(px, py + s * 0.18, s, s * 0.64);
+            ctx.strokeStyle = colors['t-mark'];
+            ctx.beginPath();
+            for (let i = 1; i < 4; i++) {
+                if (vertical) { ctx.moveTo(px + s * 0.18, py + s * i / 4); ctx.lineTo(px + s * 0.82, py + s * i / 4); }
+                else { ctx.moveTo(px + s * i / 4, py + s * 0.18); ctx.lineTo(px + s * i / 4, py + s * 0.82); }
+            }
+            ctx.stroke();
+        }
+        return;
+    }
+    fill(t === 'H' ? colors['t-hill'] : t === 'G' ? colors['t-gate'] : colors['t-plain']);
+    if (t === 'P') {
+        const h = hash(x, y);
+        ctx.strokeStyle = colors['t-grass'];
+        ctx.beginPath();
+        for (let i = 0; i < 2; i++) {
+            const gx = px + s * (0.2 + ((h >> (i * 4)) % 7) * 0.09), gy = py + s * (0.3 + ((h >> (i * 4 + 8)) % 6) * 0.09);
+            ctx.moveTo(gx - s * 0.05, gy - s * 0.06); ctx.lineTo(gx, gy); ctx.lineTo(gx + s * 0.05, gy - s * 0.06);
+        }
+        ctx.stroke();
+    } else if (t === 'F') {
+        ctx.fillStyle = colors['t-forest'];
+        for (const [fx, fy, r] of [[0.3, 0.38, 0.2], [0.68, 0.33, 0.18], [0.5, 0.7, 0.21]]) {
+            ctx.beginPath(); ctx.arc(px + s * fx, py + s * fy, s * r, 0, Math.PI * 2); ctx.fill();
+        }
+    } else if (t === 'H') {
+        ctx.strokeStyle = colors['t-mark'];
+        ctx.lineWidth = Math.max(1.5, s / 14);
+        ctx.beginPath();
+        ctx.moveTo(px + s * 0.12, py + s * 0.78); ctx.lineTo(px + s * 0.42, py + s * 0.3); ctx.lineTo(px + s * 0.6, py + s * 0.56);
+        ctx.lineTo(px + s * 0.72, py + s * 0.42); ctx.lineTo(px + s * 0.9, py + s * 0.78);
+        ctx.stroke();
+    } else if (t === 'S') {
+        ctx.fillStyle = colors['t-fort'];
+        ctx.fillRect(px + s * 0.15, py + s * 0.3, s * 0.7, s * 0.55);
+        for (let i = 0; i < 3; i++) ctx.fillRect(px + s * (0.15 + i * 0.27), py + s * 0.16, s * 0.16, s * 0.16);
+        ctx.fillStyle = colors['t-mark'];
+        ctx.fillRect(px + s * 0.42, py + s * 0.55, s * 0.16, s * 0.3);
+    } else if (t === 'G') {
+        ctx.fillStyle = colors['t-mark'];
+        ctx.beginPath();
+        ctx.moveTo(px + s * 0.28, py + s * 0.9); ctx.lineTo(px + s * 0.28, py + s * 0.45);
+        ctx.arc(px + s * 0.5, py + s * 0.45, s * 0.22, Math.PI, 0); ctx.lineTo(px + s * 0.72, py + s * 0.9); ctx.closePath();
+        ctx.fill();
+    }
+}
+function fillTiles(set, color) {
+    ctx.fillStyle = color;
+    for (const k of set) { const [x, y] = unkey(k); ctx.fillRect(x * tile + 1, y * tile + 1, tile - 2, tile - 2); }
+}
+function drawOverlays() {
+    if (!game) return;
+    if (ui.danger) fillTiles(dangerTiles(living('enemy')), colors.danger);
+    else if (ui.inspect && ui.inspect.alive && (ui.mode === 'idle')) {
+        const e = ui.inspect;
+        const reach = e.ai === 'hold' ? new Set([key(e.x, e.y)]) : new Set(reachable(e).tiles.keys());
+        const atk = dangerTiles([e]);
+        reach.forEach(k => atk.delete(k));
+        fillTiles(reach, colors.move); fillTiles(atk, colors.attack);
+    }
+    if (ui.mode === 'move' && ui.reach) {
+        const u = ui.sel, w = WEAPONS[u.weapon];
+        const moveSet = new Set(ui.reach.tiles.keys());
+        const atk = new Set();
+        moveSet.forEach(k => rangeTiles(...unkey(k), w, atk));
+        moveSet.forEach(k => atk.delete(k));
+        fillTiles(moveSet, colors.move);
+        fillTiles(atk, w.staff ? colors.heal : colors.attack);
+    }
+    if ((ui.mode === 'target' || ui.mode === 'confirm') && ui.targets.length) {
+        fillTiles(new Set(ui.targets.map(t => key(t.x, t.y))), ui.action === 'heal' ? colors.heal : colors.attack);
+    }
+}
+function drawGrid() {
+    ctx.strokeStyle = colors.grid;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 1; x < COLS; x++) { ctx.moveTo(x * tile + 0.5, 0); ctx.lineTo(x * tile + 0.5, ROWS * tile); }
+    for (let y = 1; y < ROWS; y++) { ctx.moveTo(0, y * tile + 0.5); ctx.lineTo(COLS * tile, y * tile + 0.5); }
+    ctx.stroke();
+}
+function drawCursorRect(x, y, color, now, pulse) {
+    const a = pulse ? 0.55 + 0.45 * Math.sin(now / 160) : 1;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(2, tile / 14);
+    const m = ctx.lineWidth / 2 + 1;
+    ctx.strokeRect(x * tile + m, y * tile + m, tile - m * 2, tile - m * 2);
+    ctx.restore();
+}
+function drawUnit(u, now) {
+    const s = tile;
+    const ux = (u.ax ?? u.x) + (u.ox || 0), uy = (u.ay ?? u.y) + (u.oy || 0);
+    const cx = ux * s + s / 2, cy = uy * s + s * 0.45, r = s * 0.36;
+    ctx.save();
+    ctx.globalAlpha = u.fade ?? 1;
+    const done = u.team === 'player' && u.acted && game.phase === 'player';
+    const base = done ? colors.gray : u.team === 'player' ? colors.blue : colors.red;
+    const rim = done ? colors.gray2 : u.team === 'player' ? colors.blue2 : colors.red2;
+    ctx.fillStyle = base;
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = Math.max(1.5, s / 16);
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    if (u.flash && now - u.flash < 220) {
+        ctx.fillStyle = 'rgba(255,255,255,.7)';
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    }
+    const icon = CLASSES[u.cls].icon;
+    const sc = (r * 1.25) / 24;
+    ctx.translate(cx - 12 * sc, cy - 12 * sc);
+    ctx.scale(sc, sc);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.stroke(iconPath(icon));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = u.fade ?? 1;
+    if (u.boss) {
+        const cs = s * 0.3 / 24;
+        ctx.translate(cx + r * 0.35, cy - r * 1.25);
+        ctx.scale(cs, cs);
+        ctx.fillStyle = '#f2c230'; ctx.strokeStyle = '#7a5a00'; ctx.lineWidth = 2;
+        ctx.fill(iconPath('crown')); ctx.stroke(iconPath('crown'));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    const bw = s * 0.7, bh = Math.max(3, s * 0.09), bx = ux * s + (s - bw) / 2, by = uy * s + s * 0.86;
+    ctx.fillStyle = colors.hpBack; ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = colors.hp; ctx.fillRect(bx, by, bw * clamp(u.hp / u.s.hp, 0, 1), bh);
+    ctx.restore();
+}
+function drawFloats(now) {
+    const s = tile;
+    floats = floats.filter(f => now - f.t0 < 1000);
+    for (const f of floats) {
+        const k = (now - f.t0) / 1000;
+        const size = Math.max(12, s * (f.kind === 'crit' ? 0.42 : 0.36));
+        ctx.font = `800 ${size}px system-ui, sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const x = f.x * s + s / 2, y = f.y * s + s * 0.3 - k * s * 0.5;
+        ctx.globalAlpha = k < 0.7 ? 1 : 1 - (k - 0.7) / 0.3;
+        ctx.lineWidth = Math.max(3, size / 4);
+        ctx.strokeStyle = 'rgba(0,0,0,.75)';
+        ctx.strokeText(f.text, x, y);
+        ctx.fillStyle = { dmg: '#ffffff', crit: '#ffd43b', miss: '#cfd4e0', heal: '#8ce99a', exp: '#a5d8ff' }[f.kind];
+        ctx.fillText(f.text, x, y);
+        ctx.globalAlpha = 1;
+    }
+}
+function draw(now) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, COLS * tile, ROWS * tile);
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTerrain(x, y);
+    drawOverlays();
+    drawGrid();
+    if (!game) return;
+    if (ui.hover && ['idle', 'move', 'target', 'confirm'].includes(ui.mode)) drawCursorRect(ui.hover.x, ui.hover.y, colors.cursor, now, false);
+    if (ui.sel && ui.mode !== 'busy') drawCursorRect(ui.sel.x, ui.sel.y, colors.cursor, now, true);
+    if (ui.target && ui.mode === 'confirm') drawCursorRect(ui.target.x, ui.target.y, '#ffffff', now, true);
+    game.units.filter(u => u.alive).sort((a, b) => (a.ay ?? a.y) - (b.ay ?? b.y)).forEach(u => drawUnit(u, now));
+    drawFloats(now);
+}
+function loop(now) { draw(now); requestAnimationFrame(loop); }
+
+// ---------- 横の欄（情報・行動・予測） ----------
+function bar(cls, value, max, label) {
+    return `<div class="bar ${cls}"><i style="width:${clamp(value / max, 0, 1) * 100}%"></i><span>${label}</span></div>`;
+}
+function unitCard(u) {
+    const w = WEAPONS[u.weapon], t = terrAt(u.x, u.y);
+    const wInfo = w.staff ? `回復 ${w.heal + u.s.mag}` : `威力 ${w.might}・命中 ${w.hit}・射程 ${w.min === w.max ? w.min : w.min + '〜' + w.max}`;
+    return `<div class="card">
+        <div class="u-head"><span class="badge ${u.team}">${iconSvg(CLASSES[u.cls].icon)}</span>
+          <div><b>${u.name}</b><small>${CLASSES[u.cls].name}・Lv ${u.lv}${u.acted && u.team === 'player' ? '<em class="done">行動済み</em>' : ''}</small></div></div>
+        ${bar('hp', u.hp, u.s.hp, `HP ${u.hp} / ${u.s.hp}`)}
+        ${u.team === 'player' ? bar('exp', u.exp, 100, `EXP ${u.exp} / 100`) : ''}
+        <div class="stats">${STAT_KEYS.filter(k => k !== 'hp').map(k => `<div><span>${STAT_NAMES[k]}</span><b>${u.s[k]}</b></div>`).join('')}
+          <div><span>移動</span><b>${mov(u)}</b></div></div>
+        <div class="line">${iconSvg(CLASSES[u.cls].icon)}<span>${w.name}</span><small>${wInfo}</small></div>
+        <div class="line">${terrainText(t)}</div>
+      </div>`;
+}
+function terrainText(t) {
+    const fx = [];
+    if (t.avoid) fx.push(`回避 +${t.avoid}`);
+    if (t.def) fx.push(`守備 +${t.def}`);
+    if (t.heal) fx.push(`毎ターン HP ${t.heal}% 回復`);
+    if (t.cost.foot === NO) fx.push('通れない');
+    return `<span class="terr">${t.name}</span><small>${fx.join('・') || '効果なし'}</small>`;
+}
+function goalCard() {
+    const left = living('enemy').length;
+    return `<div class="card goal">
+        <div class="row"><span class="tag win">勝利</span>ボルグを倒す</div>
+        <div class="row"><span class="tag lose">敗北</span>リオが倒れる</div>
+        <div class="row muted">残りの敵 ${left} 人</div>
+        ${ui.cursor ? `<div class="line">${terrainText(terrAt(ui.cursor.x, ui.cursor.y))}</div>` : ''}
+      </div>`;
+}
+function forecastCard() {
+    const u = ui.sel, t = ui.target;
+    if (ui.action === 'heal') {
+        const amt = Math.min(t.s.hp - t.hp, WEAPONS[u.weapon].heal + u.s.mag);
+        return `<div class="card fc">
+            <div class="fc-title">${iconSvg('heart')}<b>${t.name}</b>を回復</div>
+            <div class="fc-heal">HP ${t.hp} → <b>${t.hp + amt}</b> / ${t.s.hp}</div>
+            ${targetPicker()}
+            <div class="btns"><button class="primary" data-act="go">${iconSvg('check')}<span>決定</span></button>
+            <button data-act="back">${iconSvg('back')}<span>もどる</span></button></div></div>`;
+    }
+    const r = manhattan(u.x, u.y, t.x, t.y);
+    const A = calc(u, t, r), D = calc(t, u, r);
+    const col = (st) => st ? [`${st.dmg}${st.doubles ? '<i>×2</i>' : ''}`, st.hit, st.crit] : ['—', '—', '—'];
+    const a = col(A), d = col(D);
+    return `<div class="card fc">
+        <table><thead><tr><th></th><th class="p">${u.name}</th><th class="e">${t.name}</th></tr></thead>
+        <tbody>
+          <tr><th>HP</th><td>${u.hp}</td><td>${t.hp}</td></tr>
+          <tr><th>威力</th><td>${a[0]}</td><td>${d[0]}</td></tr>
+          <tr><th>命中</th><td>${a[1]}</td><td>${d[1]}</td></tr>
+          <tr><th>必殺</th><td>${a[2]}</td><td>${d[2]}</td></tr>
+        </tbody></table>
+        ${targetPicker()}
+        <div class="btns"><button class="primary" data-act="go">${iconSvg('check')}<span>決定</span></button>
+        <button data-act="back">${iconSvg('back')}<span>もどる</span></button></div></div>`;
+}
+function targetPicker() {
+    if (ui.targets.length < 2) return '';
+    return `<div class="pick">${ui.targets.map((t, i) =>
+        `<button data-act="pick" data-i="${i}" aria-pressed="${ui.target === t}">${t.name}<small>HP ${t.hp}</small></button>`).join('')}</div>`;
+}
+function combatCard() {
+    const { a, d } = ui.combat;
+    const side = (u) => `<div class="cb ${u.team}"><b>${u.name}</b>${bar('hp', u.hp, u.s.hp, `HP ${u.hp} / ${u.s.hp}`)}</div>`;
+    return `<div class="card combat">${side(a)}${side(d)}</div>`;
+}
+function renderPanel() {
+    const p = $('#panel');
+    if (!game) { p.innerHTML = ''; return; }
+    let html = '';
+    if (ui.combat) html = combatCard();
+    else if (ui.mode === 'action') {
+        html = `<div class="card menu"><div class="menu-title">${ui.sel.name}の行動</div>
+            ${actionsFor(ui.sel).map(a => `<button data-act="${a.id}">${iconSvg(a.icon)}<span>${a.label}</span></button>`).join('')}
+            <button data-act="back">${iconSvg('back')}<span>もどる</span></button></div>`;
+    } else if (ui.mode === 'target') {
+        html = `<div class="card menu"><div class="menu-title">${ui.action === 'heal' ? '回復する相手' : '攻撃する相手'}</div>
+            ${ui.targets.map((t, i) => `<button data-act="pick" data-i="${i}">${iconSvg(CLASSES[t.cls].icon)}<span>${t.name}</span><small>HP ${t.hp} / ${t.s.hp}</small></button>`).join('')}
+            <button data-act="back">${iconSvg('back')}<span>もどる</span></button></div>`;
+    } else if (ui.mode === 'confirm') html = forecastCard();
+    else {
+        const u = (ui.hoverUnit && ui.hoverUnit.alive && ui.hoverUnit) || (ui.focus && ui.focus.alive && ui.focus) || null;
+        html = u ? unitCard(u) : goalCard();
+        if (ui.mode === 'move') html += `<div class="btns"><button data-act="back">${iconSvg('back')}<span>もどる</span></button></div>`;
+    }
+    p.innerHTML = html;
+}
+function renderHeader() {
+    $('#turn').textContent = game ? `ターン ${game.turn}` : '';
+    const ph = $('#phase');
+    ph.textContent = game ? (game.phase === 'player' ? '自軍' : '敵軍') : '';
+    ph.className = 'phase ' + (game ? game.phase : '');
+    const free = ui.mode === 'idle' || ui.mode === 'move';
+    $('#btnEnd').disabled = !free;
+    $('#btnDanger').disabled = !game || ui.mode === 'title';
+    $('#btnDanger').setAttribute('aria-pressed', String(ui.danger));
+    $('#btnRestart').disabled = ui.mode === 'busy';
+}
+function renderAll() { renderHeader(); renderPanel(); }
+
+$('#panel').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b || b.disabled) return;
+    const act = b.dataset.act;
+    if (act === 'back') return cancel();
+    if (act === 'go') return execute();
+    if (act === 'pick') { ui.target = ui.targets[+b.dataset.i]; ui.mode = 'confirm'; return renderAll(); }
+    if (ui.mode === 'action') chooseAction(act);
+});
+
+// ---------- 入力 ----------
+function tileFromEvent(e) {
+    const r = canvas.getBoundingClientRect();
+    const x = Math.floor((e.clientX - r.left) / tile), y = Math.floor((e.clientY - r.top) / tile);
+    return inMap(x, y) ? { x, y } : null;
+}
+canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button === 2) { e.preventDefault(); cancel(); return; }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    const t = tileFromEvent(e);
+    if (t) onTap(t.x, t.y);
+});
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse' || !game) return;
+    const t = tileFromEvent(e);
+    ui.hover = t;
+    const u = t ? unitAt(t.x, t.y) : null;
+    if (u !== ui.hoverUnit) { ui.hoverUnit = u; if (ui.mode === 'idle' || ui.mode === 'move') renderPanel(); }
+});
+canvas.addEventListener('pointerleave', () => {
+    ui.hover = null;
+    if (ui.hoverUnit) { ui.hoverUnit = null; if (ui.mode === 'idle' || ui.mode === 'move') renderPanel(); }
+});
+window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+    if (ui.mode !== 'busy' && ui.mode !== 'title' && ui.mode !== 'over') cancel();
+});
+$('#btnEnd').addEventListener('click', () => {
+    if (ui.mode !== 'idle' && ui.mode !== 'move') return;
+    beginEnemyPhase(true);
+});
+$('#btnDanger').addEventListener('click', () => { ui.danger = !ui.danger; ui.inspect = null; renderHeader(); });
+$('#btnSettings').addEventListener('click', () => $('#settingsDlg').showModal());
+$('#settingsDlg').addEventListener('click', (e) => {
+    const dlg = $('#settingsDlg');
+    if (e.target === dlg) { dlg.close(); return; }
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.appearance) { settings.appearance = b.dataset.appearance; saveSettings(); applyTheme(); }
+    else if (b.dataset.speed) { settings.speed = b.dataset.speed; saveSettings(); applyTheme(); }
+    else if (b.id === 'btnCloseSettings') dlg.close();
+    else if (b.id === 'btnRestart') {
+        if (ui.mode === 'busy' || !confirm('この戦いを最初からやり直しますか？')) return;
+        dlg.close();
+        hideOverlay('#result');
+        startGame(false);
+    }
+});
+
+// ---------- 起動 ----------
+async function startGame(cont) {
+    hideOverlay('#title');
+    game = cont ? readSave() : null;
+    if (!game) newGame();
+    ui.danger = false; ui.inspect = null; ui.focus = null; ui.cursor = null;
+    renderAll();
+    if (game.phase === 'enemy') await beginEnemyPhase(!cont);
+    else await beginPlayerPhase(!cont);
+}
+function showTitle() {
+    ui.mode = 'title';
+    $('#btnContinue').hidden = !readSave();
+    showOverlay('#title');
+}
+$('#btnNew').addEventListener('click', () => {
+    if (!$('#btnContinue').hidden && !confirm('今の戦いの記録は消えます。はじめからにしますか？')) return;
+    startGame(false);
+});
+$('#btnContinue').addEventListener('click', () => startGame(true));
+$('#btnAgain').addEventListener('click', () => { hideOverlay('#result'); startGame(false); });
+
+fillIcons();
+applyTheme();
+new ResizeObserver(resize).observe($('#mapWrap'));
+resize();
+requestAnimationFrame(loop);
+if (window.VersionHistory) VersionHistory.attach($('#ver'), 'version.json');
+$('#ver').textContent = 'v' + APP_VERSION;
+renderAll();
+showTitle();

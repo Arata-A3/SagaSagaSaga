@@ -1,0 +1,8 @@
+{
+  "version": "0.1",
+  "history": [
+    { "version": "0.1", "date": "2027-01-01", "changes": [
+      { "type": "追加", "text": "最初の試作" }
+    ] }
+  ]
+}

@@ -1,0 +1,246 @@
+// 自動テスト: node tests/run.mjs [スクリーンショットの出力フォルダ]
+// Node の小さな HTTP サーバーで配信し、ヘッドレス Chrome を DevTools プロトコルで操作する。
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, extname, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SHOTS = process.argv[2] || null;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const server = createServer((req, res) => {
+    const p = join(ROOT, decodeURIComponent(new URL(req.url, 'http://x').pathname));
+    if (!p.startsWith(ROOT) || !existsSync(p) || p === ROOT) { res.writeHead(404); res.end(); return; }
+    const file = p.endsWith('\\') || p.endsWith('/') ? join(p, 'index.html') : p;
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
+    res.end(readFileSync(file));
+});
+await new Promise(r => server.listen(0, r));
+const URL_BASE = `http://127.0.0.1:${server.address().port}/index.html`;
+
+const port = 9400 + Math.floor(Math.random() * 400);
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'sss-'))}`, 'about:blank'], { stdio: 'ignore' });
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+let targets = [];
+for (let i = 0; i < 50 && !targets.length; i++) {
+    try { targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter(t => t.type === 'page'); } catch { }
+    await sleep(200);
+}
+const ws = new WebSocket(targets[0].webSocketDebuggerUrl);
+await new Promise(r => ws.addEventListener('open', r));
+let mid = 0; const waits = new Map(); const errors = [];
+ws.addEventListener('message', (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); }
+    if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value ?? a.description).join(' '));
+});
+const send = (method, params = {}) => new Promise(r => { const i = ++mid; waits.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async (expr) => {
+    const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text);
+    return r.result.result.value;
+};
+await send('Page.enable'); await send('Runtime.enable');
+
+let pass = 0, fail = 0;
+const ok = (name, cond, info = '') => { if (cond) pass++; else fail++; console.log(`${cond ? 'OK  ' : 'FAIL'} ${name}${info ? ' ' + info : ''}`); };
+async function setSize(w, h, mobile = false) {
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile });
+    await send('Emulation.setTouchEmulationEnabled', { enabled: mobile });
+}
+let freshScript = null;
+async function open(fresh = true) {
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+    if (fresh) await send('Page.addScriptToEvaluateOnNewDocument', { source: `if (!sessionStorage.getItem('sss_t')) { sessionStorage.setItem('sss_t', '1'); ['sss_save','sss_save_corrupted','sss_settings'].forEach(k => localStorage.removeItem(k)); }` }).then(r => freshScript = r.result.identifier);
+    await send('Page.navigate', { url: URL_BASE }); await sleep(800);
+    if (freshScript) { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: freshScript }); freshScript = null; await ev(`sessionStorage.removeItem('sss_t'); true`); }
+    await ev(`OVERLAY_GUARD_MS = 0; settings.speed = 'fast'; true`);
+}
+async function waitFor(expr, ms = 15000) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { if (await ev(expr)) return true; await sleep(100); }
+    return false;
+}
+async function clickAt(x, y) {
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await sleep(60);
+}
+async function clickTile(tx, ty) {
+    const p = await ev(`(()=>{ const r = canvas.getBoundingClientRect(); return [r.left + (${tx} + .5) * tile, r.top + (${ty} + .5) * tile]; })()`);
+    await clickAt(p[0], p[1]);
+}
+async function clickSel(sel) {
+    const p = await ev(`(()=>{ const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null; const r = el.getBoundingClientRect(); return [r.left + r.width/2, r.top + r.height/2]; })()`);
+    if (!p) throw new Error('no element ' + sel);
+    await clickAt(p[0], p[1]);
+}
+async function shot(name) {
+    if (!SHOTS) return;
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(SHOTS, name + '.png'), Buffer.from(r.result.data, 'base64'));
+}
+const idle = `ui.mode === 'idle'`;
+
+try {
+    // 起動とタイトル
+    await setSize(1366, 768);
+    await open();
+    ok('タイトルが出る', await ev(`!document.querySelector('#title').hidden`));
+    ok('つづきからは出ない', await ev(`document.querySelector('#btnContinue').hidden`));
+    await shot('pc-title');
+    await clickSel('#btnNew');
+    ok('自軍の番になる', await waitFor(idle));
+    ok('ユニットの数', await ev(`living('player').length === 5 && living('enemy').length === 8`));
+
+    // 選んで動かす・もどる
+    await clickTile(4, 11);
+    ok('リオを選ぶと移動の範囲が出る', await ev(`ui.mode === 'move' && ui.sel.id === 'rio' && ui.reach.tiles.size > 5`));
+    ok('川は移動の範囲に入らない', await ev(`[...ui.reach.tiles.keys()].every(k => MAP_ROWS[unkey(k)[1]][unkey(k)[0]] !== 'W')`));
+    await shot('pc-move');
+    await clickTile(4, 8);
+    ok('動くと行動の選択になる', await waitFor(`ui.mode === 'action'`) && await ev(`ui.sel.x === 4 && ui.sel.y === 8`));
+    await clickSel('#panel button[data-act="back"]');
+    ok('もどると元の位置', await ev(`ui.mode === 'move' && ui.sel.x === 4 && ui.sel.y === 11`));
+    await clickSel('#panel button[data-act="back"]');
+    ok('もう一度もどると選択が外れる', await ev(idle));
+
+    // 移動のコスト: 騎兵は丘に入れない
+    ok('騎兵は丘に入れない', await ev(`(()=>{ const u = game.units.find(u=>u.id==='sena'); return costAt(u, 6, 9) === Infinity && costAt(game.units.find(u=>u.id==='rio'), 6, 9) === 3; })()`));
+
+    // 攻撃: 敵の隣にリオを置いて攻撃する
+    await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); r.x = 1; r.y = 7; renderAll(); })()`);
+    await clickTile(1, 7);
+    await clickTile(1, 7);
+    ok('その場で行動を選べる', await waitFor(`ui.mode === 'action'`));
+    ok('攻撃が選べる', await ev(`!!document.querySelector('#panel button[data-act="attack"]')`));
+    await clickSel('#panel button[data-act="attack"]');
+    ok('相手が 1 人なら予測がすぐ出る', await ev(`ui.mode === 'confirm' && ui.target.id === 'e1'`));
+    ok('予測の数が計算と合う', await ev(`(()=>{ const a = calc(ui.sel, ui.target, 1); return document.querySelector('.fc tbody tr:nth-child(3) td').textContent == String(a.hit); })()`));
+    await shot('pc-forecast');
+    await ev(`Math.random = () => 0.5; true`);
+    const hp0 = await ev(`game.units.find(u=>u.id==='e1').hp`);
+    await clickSel('#panel button[data-act="go"]');
+    await waitFor(`!document.querySelector('#levelup').hidden || ui.mode === 'idle'`);
+    const hp1 = await ev(`game.units.find(u=>u.id==='e1').hp`);
+    ok('攻撃でHPが減る', hp1 < hp0, `${hp0} -> ${hp1}`);
+    ok('経験値が入る', await ev(`game.units.find(u=>u.id==='rio').exp > 0 || game.units.find(u=>u.id==='rio').lv > 1`));
+    ok('行動済みになる', await waitFor(`${idle} && game.units.find(u=>u.id==='rio').acted`));
+
+    // レベルアップ
+    await ev(`(()=>{ const m = game.units.find(u=>u.id==='mina'); m.exp = 99; window.__lu = gainExp(m, 5); })()`);
+    ok('レベルアップの画面が出る', await waitFor(`!document.querySelector('#levelup').hidden`));
+    await shot('pc-levelup');
+    await clickSel('#levelup button');
+    ok('閉じるとレベルが上がっている', await waitFor(`document.querySelector('#levelup').hidden`) && await ev(`game.units.find(u=>u.id==='mina').lv === 2`));
+
+    // 回復
+    await ev(`(()=>{ const y = game.units.find(u=>u.id==='yuno'), g = game.units.find(u=>u.id==='gard'); g.hp = 10; y.x = 3; y.y = 9; g.x = 3; g.y = 10; renderAll(); })()`);
+    await clickTile(3, 9); await clickTile(3, 9);
+    ok('回復が選べる', await waitFor(`!!document.querySelector('#panel button[data-act="heal"]')`));
+    await clickSel('#panel button[data-act="heal"]');
+    await clickSel('#panel button[data-act="go"]');
+    ok('回復でHPが増える', await waitFor(`${idle} && game.units.find(u=>u.id==='gard').hp > 10`));
+
+    // 敵の範囲
+    await clickSel('#btnDanger');
+    ok('敵の範囲を出せる', await ev(`ui.danger && dangerTiles(living('enemy')).size > 20`));
+    await shot('pc-danger');
+    await clickSel('#btnDanger');
+
+    // セーブと続き
+    const before = await ev(`JSON.stringify(game.units.map(u => [u.id, u.x, u.y, u.hp, u.acted]))`);
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(300);
+    await send('Page.navigate', { url: URL_BASE }); await sleep(800);
+    await ev(`OVERLAY_GUARD_MS = 0; settings.speed = 'fast'; true`);
+    ok('つづきからが出る', await ev(`!document.querySelector('#btnContinue').hidden`));
+    await clickSel('#btnContinue');
+    await waitFor(idle);
+    ok('続きの状態が同じ', await ev(`JSON.stringify(game.units.map(u => [u.id, u.x, u.y, u.hp, u.acted]))`) === before);
+
+    // 敵の番を通してターン 2 へ
+    await clickSel('#btnEnd');
+    ok('敵の番が終わりターン 2 になる', await waitFor(`${idle} && game.turn === 2 && game.phase === 'player'`, 40000));
+    ok('行動済みが戻る', await ev(`living('player').every(u => !u.acted)`));
+    await shot('pc-turn2');
+
+    // 勝ち: ボルグの HP を 1 にして隣から攻撃
+    await ev(`(()=>{ const b = game.units.find(u=>u.boss), r = game.units.find(u=>u.id==='rio'); b.hp = 1; game.units.filter(u=>u.alive && u!==r && u.x===4 && u.y===1).forEach(u=>{u.x=9;u.y=11;}); r.x = 4; r.y = 1; r.acted = false; renderAll(); Math.random = () => 0; })()`);
+    await clickTile(4, 1); await clickTile(4, 1);
+    await waitFor(`ui.mode === 'action'`);
+    await clickSel('#panel button[data-act="attack"]');
+    await ev(`(()=>{ const b = game.units.find(u=>u.boss); if (ui.mode === 'target') { ui.target = b; ui.mode = 'confirm'; renderAll(); } })()`);
+    await clickSel('#panel button[data-act="go"]');
+    await waitFor(`!document.querySelector('#levelup').hidden || !document.querySelector('#result').hidden`);
+    if (await ev(`!document.querySelector('#levelup').hidden`)) await clickSel('#levelup button');
+    ok('ボルグを倒すと勝利', await waitFor(`!document.querySelector('#result').hidden && game.over === 'win'`));
+    ok('終わった戦いのセーブは消える', await ev(`localStorage.getItem('sss_save') === null`));
+    await shot('pc-win');
+
+    // 負け: リオの HP を 1 にして敵の番
+    await clickSel('#btnAgain');
+    await waitFor(idle);
+    await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); r.hp = 1; r.x = 1; r.y = 7; Math.random = () => 0; renderAll(); })()`);
+    await clickSel('#btnEnd');
+    ok('リオが倒れると敗北', await waitFor(`!document.querySelector('#result').hidden && game.over === 'lose'`, 30000));
+
+    // 壊れたセーブ
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+    await send('Page.navigate', { url: URL_BASE }); await sleep(500);
+    await ev(`localStorage.setItem('sss_save', '{broken'); true`);
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+    await send('Page.navigate', { url: URL_BASE }); await sleep(800);
+    ok('壊れたセーブでも起動し、退避される', await ev(`!document.querySelector('#title').hidden && document.querySelector('#btnContinue').hidden && localStorage.getItem('sss_save_corrupted') === '{broken'`));
+
+    // 明るさ
+    await ev(`localStorage.removeItem('sss_save_corrupted'); true`);
+    await clickSel('#btnNew'); await ev(`OVERLAY_GUARD_MS = 0; settings.speed='fast'; true`); await waitFor(idle);
+    await clickSel('#btnSettings');
+    await clickSel('[data-appearance="dark"]');
+    ok('ダークにできる', await ev(`document.documentElement.dataset.theme === 'dark' && document.querySelector('meta[name="theme-color"]').content === '#12141c'`));
+    await shot('pc-settings-dark');
+    await clickSel('#btnCloseSettings');
+    await shot('pc-dark');
+    await clickSel('#btnSettings'); await clickSel('[data-appearance="light"]');
+    ok('ライトにできる', await ev(`document.documentElement.dataset.theme === 'light'`));
+    await clickSel('[data-appearance="system"]');
+    ok('端末に合わせるに戻せる', await ev(`!document.documentElement.dataset.theme && JSON.parse(localStorage.getItem('sss_settings')).appearance === 'system'`));
+    await clickSel('#btnCloseSettings');
+    ok('head のスクリプトだけで明るさが当たる', await ev(`(()=>{ localStorage.setItem('sss_settings', JSON.stringify({appearance:'dark'})); delete document.documentElement.dataset.theme; new Function(document.head.querySelector('script').textContent)(); const r = document.documentElement.dataset.theme === 'dark'; localStorage.setItem('sss_settings', JSON.stringify(settings)); applyTheme(); return r; })()`));
+
+    // 絵文字と括弧
+    const emo = await ev(`(async()=>{ const t = [document.body.innerText, ...await Promise.all(['index.html','js/game.js','js/data.js'].map(async f => (await fetch(f)).text()))]; return [...new Set(t.join('').match(/\\p{Extended_Pictographic}/gu) || [])]; })()`);
+    ok('絵文字がない', emo.length === 0, emo.join(''));
+
+    // 画面の大きさごと
+    for (const [w, h] of [[390, 844], [360, 640], [844, 390], [667, 375], [1366, 768]]) {
+        await setSize(w, h, w < 1000);
+        await open();
+        await shot(`${w}x${h}-title`);
+        await clickSel('#btnNew'); await waitFor(idle);
+        await clickTile(4, 11);
+        await sleep(100);
+        const fit = await ev(`(()=>{ const c = canvas.getBoundingClientRect(), p = document.querySelector('#panel').getBoundingClientRect(); return { cw: c.width, right: Math.max(c.right, p.right), bottom: Math.max(c.bottom, p.bottom), sw: document.documentElement.scrollWidth, tile }; })()`);
+        ok(`${w}x${h} はみ出さない`, fit.right <= w + 1 && fit.bottom <= h + 1 && fit.sw <= w, JSON.stringify(fit));
+        ok(`${w}x${h} マスが小さすぎない`, fit.tile >= 26, 'tile=' + fit.tile);
+        await shot(`${w}x${h}-move`);
+        await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); clearSel(); r.x = 1; r.y = 7; renderAll(); })()`);
+        await clickTile(1, 7); await clickTile(1, 7);
+        await waitFor(`ui.mode === 'action'`);
+        await shot(`${w}x${h}-action`);
+        await clickSel('#panel button[data-act="attack"]');
+        await shot(`${w}x${h}-forecast`);
+    }
+    ok('ページのエラーがない', errors.length === 0, errors.join(' | '));
+} catch (e) {
+    fail++; console.log('FAIL 例外', e.stack || e);
+} finally {
+    console.log(`\n${pass} 件成功 / ${fail} 件失敗`);
+    ws.close(); chrome.kill(); server.close();
+    process.exit(fail ? 1 : 0);
+}
