@@ -236,6 +236,17 @@ try {
         await clickSel('#panel button[data-act="attack"]');
         await shot(`${w}x${h}-forecast`);
     }
+    // 公開用のファイルと版がそろっているか
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const ver = JSON.parse(readFileSync(join(root, 'version.json'), 'utf8')).version;
+    const html = readFileSync(join(root, 'index.html'), 'utf8');
+    const sw = readFileSync(join(root, 'sw.js'), 'utf8');
+    const man = JSON.parse(readFileSync(join(root, 'manifest.webmanifest'), 'utf8'));
+    ok('版がそろっている', await ev(`APP_VERSION`) === ver && [...html.matchAll(/\?v=([\d.]+)/g)].every(m => m[1] === ver) && sw.includes(`const V = '${ver}'`) && man.icons.every(i => i.src.endsWith('?v=' + ver)), ver);
+    const pngSize = f => { const b = readFileSync(join(root, f)); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
+    ok('マニフェストの PNG の大きさ', man.icons.every(i => pngSize(i.src.split('?')[0]).join('x') === i.sizes) && pngSize('apple-touch-icon.png').join('x') === '180x180' && man.icons.some(i => i.purpose === 'maskable'));
+    ok('説明がそろっている', html.includes(`content="${man.description}"`) && html.includes(`og:description" content="${man.description}"`));
+    ok('古い保存は自分の分だけ消す', /startsWith\('sagasagasaga-'\)/.test(sw));
     ok('ページのエラーがない', errors.length === 0, errors.join(' | '));
 } catch (e) {
     fail++; console.log('FAIL 例外', e.stack || e);

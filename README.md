@@ -4,6 +4,8 @@
 
 - ファイアーエムブレムのような遊び方のジャンルだが、キャラクター・名前・絵・マップ・物語はすべてオリジナルにする。
 - タイトル「SagaSagaSaga」（略称 SSS）は名前だけ決まっていて、何を指すかは物語の中で決める。
+公開先: https://arata-a3.github.io/SagaSagaSaga/
+
 ## 今の状態（v0.1 試作）
 
 1 マップだけの試作。山賊に奪われた砦の門にいる頭目ボルグを倒すと勝利、リオが倒れると敗北。
@@ -21,5 +23,6 @@
 - `index.html` / `style.css`: 画面
 - `js/data.js`: マップ・地形・武器・兵種・ユニットの数値
 - `js/game.js`: 進行・戦闘の計算・敵の動き・描画・入力・保存
+- `sw.js` / `manifest.webmanifest` / `icon*.png` / `apple-touch-icon.png` / `og-image.png`: ホーム画面への追加とアイコン（`icon.svg` が元の絵）
 - `version.json`: バージョンと変更の記録。`version-history.js` が一覧を開く
 - `tests/run.mjs`: 自動テスト（`node tests/run.mjs [スクリーンショットの出力先]`。Chrome を使う）

@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.1';
+const APP_VERSION = '0.2';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 1;
@@ -922,3 +922,6 @@ if (window.VersionHistory) VersionHistory.attach($('#ver'), 'version.json');
 $('#ver').textContent = 'v' + APP_VERSION;
 renderAll();
 showTitle();
+
+// ホーム画面に追加したときと、オフラインで開けるようにする
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
