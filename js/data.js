@@ -54,6 +54,23 @@ const CLASSES = {
     merc: { name: '傭兵', move: 'foot', mov: 5, icon: 'sword', wtype: 'sword' },
     captain: { name: '傭兵長', move: 'foot', mov: 5, icon: 'sword', wtype: 'sword' },
     sorcerer: { name: '術士', move: 'foot', mov: 5, icon: 'book', wtype: 'tome' },
+    // 昇格したあとの兵種
+    blade: { name: '剣将', move: 'foot', mov: 6, icon: 'sword', wtype: 'sword' },
+    fortress: { name: '城塞騎士', move: 'armor', mov: 5, icon: 'shield', wtype: 'lance' },
+    paladin: { name: '槍騎将', move: 'cav', mov: 8, icon: 'lance', wtype: 'lance' },
+    sniper: { name: '狙撃手', move: 'foot', mov: 6, icon: 'bow', wtype: 'bow' },
+    bishop: { name: '司祭', move: 'foot', mov: 6, icon: 'staff', wtype: 'staff' },
+    sage: { name: '賢者', move: 'foot', mov: 6, icon: 'book', wtype: 'tome' },
+};
+// 昇格: PROMO_LV から、王都の「昇格の証」を 1 個使って上の兵種になる。bonus は上がる能力
+const PROMO_LV = 10;
+const PROMO = {
+    lord: { to: 'blade', bonus: { hp: 4, str: 2, skl: 2, spd: 2, def: 2, res: 1 } },
+    knight: { to: 'fortress', bonus: { hp: 4, str: 2, skl: 1, spd: 1, def: 3, res: 2 } },
+    cav: { to: 'paladin', bonus: { hp: 3, str: 2, skl: 2, spd: 2, def: 2, res: 2 } },
+    archer: { to: 'sniper', bonus: { hp: 3, str: 2, skl: 3, spd: 2, def: 1, res: 1 } },
+    priest: { to: 'bishop', bonus: { hp: 3, mag: 2, skl: 1, spd: 2, def: 1, res: 3 } },
+    mage: { to: 'sage', bonus: { hp: 3, mag: 3, skl: 2, spd: 1, def: 1, res: 2 } },
 };
 
 // スキル（1 人 1 つ）
@@ -293,4 +310,5 @@ const ICON_PATHS = {
     bag: 'M5 8h14l-1 13H6zM9 8V6a3 3 0 0 1 6 0v2',
     chat: 'M4 5h16v11H9l-5 4z',
     down: 'M6 9l6 6 6-6',
+    star: 'M12 3l2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z',
 };

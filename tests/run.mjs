@@ -229,6 +229,7 @@ try {
     ok('勝つと褒賞が入り、戦いの記録はなくなる', await waitFor(`(()=>{ const p = JSON.parse(localStorage.getItem('sss_save') || 'null'); return p && p.battle === null && p.gold === 800 && p.chapter === 1; })()`, 3000));
     ok('勝ったときは「もう一度」を出さない', await ev(`document.querySelector('#btnAgain').hidden && document.querySelector('#resultReward').textContent.includes('800 ゴールド')`));
     ok('育ちが拠点の記録に残る', await ev(`camp.roster.rio.exp === game.units.find(u=>u.id==='rio').exp && camp.roster.rio.lv === game.units.find(u=>u.id==='rio').lv`));
+    ok('章に勝つと昇格の証が届く', await ev(`camp.seals === 1 && document.querySelector('#resultReward').textContent.includes('昇格の証 1 個')`));
     await shot('pc-win');
 
     // 章の終わりの会話から拠点へ
@@ -268,6 +269,18 @@ try {
     await shot('pc-units');
     await clickSel('[data-take="0"]');
     ok('傷薬を預ける', await ev(`!camp.roster.sena.items.length && camp.stock.items.potion === 1`));
+    // 昇格
+    await clickSel('[data-unit="rio"]');
+    ok('レベルが足りないと昇格できない', await ev(`document.querySelector('[data-promote="rio"]').disabled`));
+    await ev(`(()=>{ camp.roster.rio.lv = PROMO_LV; renderPanelBody(); return true; })()`);
+    const str0 = await ev(`camp.roster.rio.s.str`);
+    await clickSel('[data-promote="rio"]');
+    ok('昇格すると兵種と能力が上がり、証が減る', await ev(`camp.roster.rio.cls === 'blade' && camp.roster.rio.s.str === ${str0} + PROMO.lord.bonus.str && camp.seals === 0`));
+    ok('昇格の画面が出る', await ev(`!document.querySelector('#levelup').hidden && document.querySelector('#levelup .lu-label').textContent === '昇格' && document.querySelector('#luStats').textContent.includes('移動')`));
+    await shot('pc-promote');
+    await clickSel('#levelup button');
+    ok('昇格のあとは兵舎に新しい兵種が出る', await ev(`document.querySelector('#hpBody .udetail').textContent.includes('剣将') && !document.querySelector('[data-promote="rio"]')`));
+    ok('証がないと昇格できない', await ev(`(()=>{ camp.roster.gard.lv = PROMO_LV; panel.unit = 'gard'; renderPanelBody(); const r = document.querySelector('[data-promote="gard"]').disabled; camp.roster.gard.lv = 2; panel.unit = 'sena'; renderPanelBody(); return r; })()`));
     await clickSel('#btnPanelBack');
 
     // 食堂: 絆がたまると会話でき、連携が強くなる
@@ -298,6 +311,7 @@ try {
     await clickSel('#btnTalkSkip');
     ok('第2章が始まる', await waitFor(`${idle} && game.map === 'ch2' && game.units.some(u => u.id === 'zain' && u.boss)`));
     ok('選んだ仲間が出撃する', await ev(`game.units.some(u => u.id === 'tio') && !game.units.some(u => u.id === 'yuno')`));
+    ok('昇格した兵種で出る', await ev(`game.units.find(u=>u.id==='rio').cls === 'blade' && mov(game.units.find(u=>u.id==='rio')) === 6`));
     ok('持ち替えた武器で出る', await ev(`game.units.find(u=>u.id==='rio').weapon === 'steelSword'`));
     ok('勝利の条件が章に合う', await ev(`(()=>{ ui.focus = null; renderPanel(); return document.querySelector('#panel').textContent.includes('ザインを倒す'); })()`));
     await shot('pc-ch2');
@@ -349,6 +363,7 @@ try {
     // 前の版の記録を読み替える
     await ev(`(()=>{ const old = { saveVersion: 1, appVersion: '0.8', turn: 4, phase: 'player', units: HERO_IDS.filter(id=>HEROES[id].join===0).map(id => ({ id, lv: 3, exp: 10, hp: 5, x: 4, y: 9, s: HEROES[id].s, acted: false, alive: true })).concat([{ id: 'e1', hp: 0, alive: false, x: 1, y: 6, s: {}, lv: 2 }]) }; window.__old = JSON.stringify(old); return true; })()`);
     ok('前の版の記録を第1章の途中として読む', await ev(`(()=>{ const r = parseSave(window.__old); return r.camp.chapter === 0 && r.camp.roster.rio.lv === HEROES.rio.lv && r.battle.units.find(u=>u.id==='rio').lv === 3 && r.battle && r.battle.map === 'ch1' && r.battle.turn === 4 && !r.battle.units.find(u=>u.id==='e1').alive && r.battle.sortie.length === 5; })()`));
+    ok('昇格した兵種を読み、合わない兵種は戻す', await ev(`(()=>{ const r = parseSave(JSON.stringify({ chapter: 1, seals: 2, roster: { rio: { cls: 'blade', lv: 12 }, gard: { cls: 'sage' } } })); return r.camp.roster.rio.cls === 'blade' && r.camp.roster.gard.cls === 'knight' && r.camp.seals === 2 && r.camp.roster.tio.cls === 'mage'; })()`));
     ok('おかしな記録は読まない', await ev(`(()=>{ try { parseSave('{"roster":5}'); return false; } catch (e) { return true; } })()`));
 
     // 壊れたセーブ

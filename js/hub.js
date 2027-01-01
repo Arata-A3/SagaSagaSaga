@@ -13,11 +13,11 @@ function joinHero(c, id) {
     if (c.joined.includes(id)) return;
     const d = HEROES[id];
     c.joined.push(id);
-    c.roster[id] = { lv: d.lv, exp: 0, s: { ...d.s }, weapon: d.weapon, items: [...(d.items || [])] };
+    c.roster[id] = { cls: d.cls, lv: d.lv, exp: 0, s: { ...d.s }, weapon: d.weapon, items: [...(d.items || [])] };
 }
 function joinUpTo(c) { HERO_IDS.filter(id => HEROES[id].join <= c.chapter).forEach(id => joinHero(c, id)); }
 function newCamp() {
-    const c = { chapter: 0, gold: 0, joined: [], roster: {}, stock: { weapons: {}, items: {} }, supports: {}, lastSortie: [] };
+    const c = { chapter: 0, gold: 0, seals: 0, joined: [], roster: {}, stock: { weapons: {}, items: {} }, supports: {}, lastSortie: [] };
     joinUpTo(c);
     return c;
 }
@@ -27,13 +27,15 @@ function sanitizeCamp(p) {
     c.chapter = Math.max(0, Math.min(STORY.length, intOr(p.chapter, 0)));
     joinUpTo(c);
     c.gold = Math.max(0, Math.min(999999, intOr(p.gold, 0)));
+    c.seals = Math.max(0, Math.min(99, intOr(p.seals, 0)));
     for (const id of c.joined) {
         const s = p.roster[id], r = c.roster[id];
         if (!s || typeof s !== 'object') continue;
+        if (PROMO[r.cls] && s.cls === PROMO[r.cls].to) r.cls = s.cls;
         r.lv = Math.max(1, Math.min(MAX_LV, intOr(s.lv, r.lv)));
         r.exp = Math.max(0, Math.min(99, intOr(s.exp, 0)));
         if (s.s) STAT_KEYS.forEach(k => { if (Number.isFinite(s.s[k])) r.s[k] = Math.max(0, Math.floor(s.s[k])); });
-        if (weaponFits(HEROES[id].cls, s.weapon)) r.weapon = s.weapon;
+        if (weaponFits(r.cls, s.weapon)) r.weapon = s.weapon;
         if (Array.isArray(s.items)) r.items = s.items.filter(i => ITEMS[i]).slice(0, ITEM_MAX);
     }
     const st = p.stock || {};
@@ -54,7 +56,7 @@ function sanitizeCamp(p) {
 function heroUnit(id, c, pos) {
     const d = HEROES[id], r = c.roster[id];
     return {
-        id, name: d.name, cls: d.cls, team: 'player', lord: !!d.lord, skill: d.skill, g: d.g,
+        id, name: d.name, cls: r.cls, team: 'player', lord: !!d.lord, skill: d.skill, g: d.g,
         lv: r.lv, exp: r.exp, s: { ...r.s }, weapon: r.weapon, items: [...r.items], hp: r.s.hp,
         x: pos[0], y: pos[1], acted: false, alive: true,
     };
@@ -212,7 +214,8 @@ function renderPanelBody() {
     body.scrollTop = keep;
     renderHub();
 }
-const heroBadge = (id) => `<span class="badge player">${iconSvg(CLASSES[HEROES[id].cls].icon)}</span>`;
+const heroCls = (id) => (camp && camp.roster[id] ? camp.roster[id].cls : HEROES[id].cls);
+const heroBadge = (id) => `<span class="badge player">${iconSvg(CLASSES[heroCls(id)].icon)}</span>`;
 function weaponText(w) {
     const d = WEAPONS[w];
     if (d.staff) return `回復 ${d.heal}`;
@@ -227,7 +230,7 @@ function sortieHtml() {
     const list = camp.joined.map(id => {
         const r = camp.roster[id], on = pick.includes(id), lord = id === LORD_ID;
         return `<button class="pick-unit" data-pick="${id}" aria-pressed="${on}" ${lord ? 'data-lock="1"' : ''}>
-            ${heroBadge(id)}<span><b>${HEROES[id].name}</b><small>${CLASSES[HEROES[id].cls].name}・Lv ${r.lv}</small></span>
+            ${heroBadge(id)}<span><b>${HEROES[id].name}</b><small>${CLASSES[r.cls].name}・Lv ${r.lv}</small></span>
             ${lord ? '<em class="must">必ず出撃</em>' : `<em class="chk">${on ? iconSvg('check') : ''}</em>`}</button>`;
     }).join('');
     return [title, `
@@ -260,9 +263,10 @@ async function goSortie() {
 function unitsHtml() {
     const id = panel.unit && camp.joined.includes(panel.unit) ? panel.unit : camp.joined[0];
     panel.unit = id;
-    const d = HEROES[id], r = camp.roster[id], cls = CLASSES[d.cls];
+    const d = HEROES[id], r = camp.roster[id], cls = CLASSES[r.cls], promo = PROMO[r.cls];
     const list = camp.joined.map(k => `<button class="pick-unit" data-unit="${k}" aria-pressed="${k === id}">${heroBadge(k)}<span><b>${HEROES[k].name}</b><small>Lv ${camp.roster[k].lv}</small></span></button>`).join('');
-    const owned = [r.weapon, ...Object.keys(camp.stock.weapons).filter(w => w !== r.weapon && camp.stock.weapons[w] > 0 && weaponFits(d.cls, w))];
+    const owned = [r.weapon, ...Object.keys(camp.stock.weapons).filter(w => w !== r.weapon && camp.stock.weapons[w] > 0 && weaponFits(r.cls, w))];
+    const promoRow = promo ? `<div class="row-item promo"><span class="ri-icon">${iconSvg('star')}</span><span class="ri-main"><b>${CLASSES[promo.to].name}へ昇格</b><small>${r.lv < PROMO_LV ? `Lv ${PROMO_LV} から` : `昇格の証 ${camp.seals} 個`}</small></span><button data-promote="${id}" ${r.lv >= PROMO_LV && camp.seals > 0 ? 'class="primary"' : 'disabled'}>昇格する</button></div>` : '';
     const weapons = owned.map(w => `<div class="row-item"><span class="ri-icon">${iconSvg(cls.icon)}</span><span class="ri-main"><b>${WEAPONS[w].name}</b><small>${weaponText(w)}</small></span>
         ${w === r.weapon ? '<em class="on">装備中</em>' : `<small class="ri-n">×${camp.stock.weapons[w]}</small><button data-equip="${w}">装備する</button>`}</div>`).join('');
     const carry = r.items.map((it, i) => `<div class="row-item"><span class="ri-icon">${iconSvg(ITEMS[it].icon)}</span><span class="ri-main"><b>${ITEMS[it].name}</b><small>HP ${ITEMS[it].heal} 回復</small></span><button data-take="${i}">預ける</button></div>`).join('');
@@ -278,6 +282,7 @@ function unitsHtml() {
               <div class="stats">${STAT_KEYS.filter(k => k !== 'hp').map(k => `<div><span>${STAT_NAMES[k]}</span><b>${r.s[k]}</b></div>`).join('')}<div><span>移動</span><b>${cls.mov}</b></div></div>
               <div class="line"><b class="sk">${SKILLS[d.skill].name}</b><small>${SKILLS[d.skill].desc}</small></div>
             </div>
+            ${promoRow ? `<div class="rows">${promoRow}</div>` : ''}
             <h3>武器</h3><div class="rows">${weapons}</div>
             <h3>持ち物 ${r.items.length} / ${ITEM_MAX}</h3><div class="rows">${carry || '<p class="muted empty">持っていない</p>'}</div>
             ${stock ? `<h3>倉庫</h3><div class="rows">${stock}</div>` : ''}
@@ -286,12 +291,23 @@ function unitsHtml() {
 }
 function equip(w) {
     const r = camp.roster[panel.unit];
-    if (!weaponFits(HEROES[panel.unit].cls, w) || !(camp.stock.weapons[w] > 0)) return;
+    if (!weaponFits(r.cls, w) || !(camp.stock.weapons[w] > 0)) return;
     camp.stock.weapons[w]--;
     if (!camp.stock.weapons[w]) delete camp.stock.weapons[w];
     camp.stock.weapons[r.weapon] = (camp.stock.weapons[r.weapon] || 0) + 1;
     r.weapon = w;
     saveGame(); renderPanelBody();
+}
+// 昇格の証を使って上の兵種にする
+function promote(id) {
+    const r = camp.roster[id], p = r && PROMO[r.cls];
+    if (!p || r.lv < PROMO_LV || camp.seals < 1) return;
+    camp.seals--;
+    const from = r.cls;
+    r.cls = p.to;
+    STAT_KEYS.forEach(k => { r.s[k] += p.bonus[k] || 0; });
+    saveGame(); renderPanelBody();
+    showGrowth('昇格', `${HEROES[id].name} ${CLASSES[from].name}から${CLASSES[p.to].name}へ`, r.s, p.bonus, { from: CLASSES[from].mov, to: CLASSES[p.to].mov });
 }
 function takeItem(i) {
     const r = camp.roster[panel.unit], it = r.items[i];
@@ -371,6 +387,7 @@ function initHub() {
         else if (b.dataset.go) goSortie();
         else if (b.dataset.unit) { panel.unit = b.dataset.unit; renderPanelBody(); }
         else if (b.dataset.equip) equip(b.dataset.equip);
+        else if (b.dataset.promote) promote(b.dataset.promote);
         else if (b.dataset.take) takeItem(+b.dataset.take);
         else if (b.dataset.give) giveItem(b.dataset.give);
         else if (b.dataset.buy) buy(b.dataset.buy);

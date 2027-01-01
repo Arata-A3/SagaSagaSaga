@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.10';
+const APP_VERSION = '0.11';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 2;
@@ -395,9 +395,15 @@ function levelUp(u) {
     u.lv++;
     STAT_KEYS.forEach(k => { u.s[k] += gains[k]; });
     u.hp = Math.min(u.s.hp, u.hp + gains.hp);
-    $('#luTitle').textContent = `${u.name} Lv ${u.lv}`;
+    return showGrowth('レベルアップ', `${u.name} Lv ${u.lv}`, u.s, gains);
+}
+// 能力の伸びを見せる画面。レベルアップと昇格で使う
+function showGrowth(label, title, s, gains, mv) {
+    $('#levelup .lu-label').textContent = label;
+    $('#luTitle').textContent = title;
     $('#luStats').innerHTML = STAT_KEYS.map(k =>
-        `<div class="${gains[k] ? 'up' : ''}"><span>${STAT_NAMES[k]}</span><b>${u.s[k]}</b><i>${gains[k] ? '+1' : ''}</i></div>`).join('');
+        `<div class="${gains[k] ? 'up' : ''}"><span>${STAT_NAMES[k]}</span><b>${s[k]}</b><i>${gains[k] ? '+' + gains[k] : ''}</i></div>`).join('')
+        + (mv ? `<div class="up"><span>移動</span><b>${mv.to}</b><i>+${mv.to - mv.from}</i></div>` : '');
     showOverlay('#levelup');
     return new Promise(res => { levelUpDone = () => { hideOverlay('#levelup'); levelUpDone = null; res(); }; });
 }
@@ -420,7 +426,7 @@ function checkOver() {
 let afterBattle = null;
 function finishBattle() {
     const map = MAPS[game.map];
-    afterBattle = { win: game.over === 'win', outro: null, joined: [] };
+    afterBattle = { win: game.over === 'win', outro: null, joined: [], seal: false };
     if (afterBattle.win) {
         for (const u of game.units.filter(v => v.team === 'player')) {
             const r = camp.roster[u.id];
@@ -431,6 +437,8 @@ function finishBattle() {
         if (STORY.indexOf(game.map) === camp.chapter) {
             const before = [...camp.joined];
             camp.chapter++;
+            camp.seals = Math.min(99, camp.seals + 1);
+            afterBattle.seal = true;
             joinUpTo(camp);
             afterBattle.outro = map.outro || null;
             afterBattle.joined = camp.joined.filter(id => !before.includes(id));
@@ -444,7 +452,7 @@ function showResult() {
     $('#resultTitle').textContent = win ? '勝利' : '敗北';
     $('#resultTitle').className = win ? 'win' : 'lose';
     $('#resultText').textContent = win ? `${game.turn} ターンで${map.winText}` : `${HEROES[LORD_ID].name}が倒れた`;
-    $('#resultReward').textContent = win ? `褒賞 ${map.reward} ゴールド` : '';
+    $('#resultReward').textContent = win ? `褒賞 ${map.reward} ゴールド${afterBattle && afterBattle.seal ? '・昇格の証 1 個' : ''}` : '';
     $('#resultReward').hidden = !win;
     $('#btnAgain').hidden = win;
     renderAll();
