@@ -71,6 +71,12 @@ async function clickAt(x, y) {
     for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
     await sleep(60);
 }
+async function touch(points) {
+    for (const [type, x, y] of points) await send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await sleep(80);
+}
+const tileXY = (tx, ty) => ev(`(()=>{ const r = canvas.getBoundingClientRect(); return [r.left + (${tx} + .5) * tile, r.top + (${ty} + .5) * tile]; })()`);
+async function tapTile(tx, ty) { const [x, y] = await tileXY(tx, ty); await touch([['touchStart', x, y], ['touchEnd']]); }
 async function clickTile(tx, ty) {
     const p = await ev(`(()=>{ const r = canvas.getBoundingClientRect(); return [r.left + (${tx} + .5) * tile, r.top + (${ty} + .5) * tile]; })()`);
     await clickAt(p[0], p[1]);
@@ -179,6 +185,8 @@ try {
 
     // 敵の番を通してターン 2 へ
     await clickSel('#btnEnd');
+    ok('動いていない味方がいると 1 回目では終わらない', await ev(`game.phase === 'player' && document.querySelector('#btnEnd').classList.contains('armed')`));
+    await clickSel('#btnEnd');
     ok('敵の番が終わりターン 2 になる', await waitFor(`${idle} && game.turn === 2 && game.phase === 'player'`, 40000));
     ok('行動済みが戻る', await ev(`living('player').every(u => !u.acted)`));
     await shot('pc-turn2');
@@ -200,7 +208,7 @@ try {
     await clickSel('#btnAgain');
     await waitFor(idle);
     await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); r.hp = 1; r.x = 1; r.y = 7; Math.random = () => 0; renderAll(); })()`);
-    await clickSel('#btnEnd');
+    await clickSel('#btnEnd'); await clickSel('#btnEnd');
     ok('リオが倒れると敗北', await waitFor(`!document.querySelector('#result').hidden && game.over === 'lose'`, 30000));
 
     // 壊れたセーブ
@@ -261,6 +269,34 @@ try {
     ok('マニフェストの PNG の大きさ', man.icons.every(i => pngSize(i.src.split('?')[0]).join('x') === i.sizes) && pngSize('apple-touch-icon.png').join('x') === '180x180' && man.icons.some(i => i.purpose === 'maskable'));
     ok('説明がそろっている', html.includes(`content="${man.description}"`) && html.includes(`og:description" content="${man.description}"`));
     ok('古い保存は自分の分だけ消す', /startsWith\('sagasagasaga-'\)/.test(sw));
+    // スマホの誤タップ
+    await setSize(390, 844, true);
+    await open();
+    await clickSel('#btnNew'); await waitFor(idle);
+    const [rx, ry] = await tileXY(4, 11);
+    await touch([['touchStart', rx, ry], ['touchMove', rx, ry - 30], ['touchMove', rx, ry - 60], ['touchEnd']]);
+    ok('なぞっただけでは選ばない', await ev(idle));
+    await touch([['touchStart', rx, ry], ['touchMove', rx + 20, ry], ['touchMove', rx, ry], ['touchEnd']]);
+    ok('指が動いたら選ばない', await ev(idle));
+    await tapTile(4, 11);
+    ok('触れると選べる', await ev(`ui.mode === 'move' && ui.sel.id === 'rio'`));
+    await ev(`(()=>{ cancel(); ui.mode = 'idle'; const r = game.units.find(u=>u.id==='rio'); r.x = 1; r.y = 9; renderAll(); })()`);
+    await tapTile(1, 9); await tapTile(1, 6);
+    await waitFor(`ui.mode === 'confirm'`);
+    const e1hp = await ev(`game.units.find(u=>u.id==='e1').hp`);
+    await tapTile(1, 6);
+    await sleep(300);
+    ok('タッチでは相手をもう一度触れても攻撃しない', await ev(`ui.mode === 'confirm' && game.units.find(u=>u.id==='e1').hp === ${e1hp}`));
+    await ev(`OVERLAY_GUARD_MS = 400; cancel(); renderAll(); true`);
+    await tapTile(1, 6);
+    await waitFor(`ui.mode === 'confirm'`);
+    await clickSel('#pop button[data-act="go"]');
+    ok('メニューが出た直後のタップは受け付けない', await ev(`ui.mode === 'confirm'`));
+    await sleep(450);
+    await clickSel('#pop button[data-act="go"]');
+    ok('少し待てば押せる', await waitFor(`ui.mode !== 'confirm'`));
+    await shot('390x844-touch');
+
     ok('ページのエラーがない', errors.length === 0, errors.join(' | '));
 } catch (e) {
     fail++; console.log('FAIL 例外', e.stack || e);

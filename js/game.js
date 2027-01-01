@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.3';
+const APP_VERSION = '0.4';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 1;
@@ -495,7 +495,7 @@ function onTap(x, y) {
         case 'confirm': {
             const t = ui.targets.find(v => v.x === x && v.y === y);
             if (!t) return;
-            if (ui.mode === 'confirm' && ui.target === t) return execute();
+            if (ui.mode === 'confirm' && ui.target === t) return ui.touch ? undefined : execute();
             ui.target = t; ui.mode = 'confirm';
             return renderAll();
         }
@@ -866,6 +866,7 @@ function renderPop() {
             + `<button data-act="back">${iconSvg('back')}<span>もどる</span></button>`;
     }
     if (!at) { pop.hidden = true; pop.innerHTML = ''; return; }
+    if (pop.hidden || pop.innerHTML !== html) popOpened = performance.now();
     pop.innerHTML = html;
     pop.hidden = false;
     const wrap = $('#mapWrap').getBoundingClientRect(), c = canvas.getBoundingClientRect();
@@ -901,6 +902,10 @@ function onMenuClick(e) {
 }
 $('#panel').addEventListener('click', onMenuClick);
 $('#pop').addEventListener('click', onMenuClick);
+let popOpened = 0;
+['pointerdown', 'pointerup', 'click'].forEach(type => $('#pop').addEventListener(type, (e) => {
+    if (performance.now() - popOpened < OVERLAY_GUARD_MS) { e.preventDefault(); e.stopPropagation(); }
+}, true));
 
 // ---------- 入力 ----------
 function tileFromEvent(e) {
@@ -908,13 +913,33 @@ function tileFromEvent(e) {
     const x = Math.floor((e.clientX - r.left) / tile), y = Math.floor((e.clientY - r.top) / tile);
     return inMap(x, y) ? { x, y } : null;
 }
+const TAP_MOVE_PX = 10, TAP_MAX_MS = 700;
+let touchDown = null, touchCount = 0;
 canvas.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button === 2) { e.preventDefault(); cancel(); return; }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
-    const t = tileFromEvent(e);
-    if (t) onTap(t.x, t.y);
+    ui.touch = e.pointerType !== 'mouse';
+    if (!ui.touch) { const t = tileFromEvent(e); if (t) onTap(t.x, t.y); return; }
+    touchCount++;
+    // 2 本指で触れたら、どちらも押したことにしない
+    touchDown = touchCount === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now(), tile: tileFromEvent(e) } : null;
 });
+window.addEventListener('pointermove', (e) => {
+    if (touchDown && touchDown.id === e.pointerId && Math.hypot(e.clientX - touchDown.x, e.clientY - touchDown.y) >= TAP_MOVE_PX) touchDown.moved = true;
+});
+window.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'mouse') return;
+    touchCount = Math.max(0, touchCount - 1);
+    const d = touchDown;
+    if (!d || d.id !== e.pointerId) return;
+    touchDown = null;
+    const t = tileFromEvent(e);
+    const still = !d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < TAP_MOVE_PX && performance.now() - d.at < TAP_MAX_MS;
+    if (still && t && d.tile && t.x === d.tile.x && t.y === d.tile.y) onTap(t.x, t.y);
+});
+window.addEventListener('pointercancel', (e) => { if (e.pointerType !== 'mouse') { touchCount = Math.max(0, touchCount - 1); touchDown = null; } });
+window.addEventListener('blur', () => { touchCount = 0; touchDown = null; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointermove', (e) => {
     if (e.pointerType !== 'mouse' || !game) return;
@@ -932,8 +957,25 @@ window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     if (ui.mode !== 'busy' && ui.mode !== 'title' && ui.mode !== 'over') cancel();
 });
+let endArmed = 0;
+function disarmEnd() {
+    endArmed = 0;
+    $('#btnEnd').classList.remove('armed');
+    $('#btnEnd .lbl').textContent = 'ターン終了';
+}
 $('#btnEnd').addEventListener('click', () => {
     if (ui.mode !== 'idle' && ui.mode !== 'move') return;
+    const left = living('player').filter(u => !u.acted).length;
+    const now = performance.now();
+    if (left && !(endArmed && now - endArmed > OVERLAY_GUARD_MS && now - endArmed < 3000)) {
+        if (endArmed && now - endArmed <= OVERLAY_GUARD_MS) return;
+        endArmed = now;
+        $('#btnEnd').classList.add('armed');
+        $('#btnEnd .lbl').textContent = '終了する？';
+        setTimeout(() => { if (endArmed === now) disarmEnd(); }, 3000);
+        return;
+    }
+    disarmEnd();
     beginEnemyPhase(true);
 });
 $('#btnDanger').addEventListener('click', () => { ui.danger = !ui.danger; ui.inspect = null; renderHeader(); });

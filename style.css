@@ -212,3 +212,4 @@ dialog.settings::backdrop { background: rgba(0, 0, 0, .5); }
 .pop[hidden] { display: none; }
 .pop button { justify-content: flex-start; min-height: 40px; font-size: 15px; padding: 6px 10px; }
 .pop-title { font-size: 13px; font-weight: 700; color: var(--muted); padding: 2px 4px; }
+#btnEnd.armed { background: var(--red); border-color: var(--red); color: #fff; }
