@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.5';
+const APP_VERSION = '0.6';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 1;
@@ -939,11 +939,43 @@ function renderPop() {
     const wrap = $('#mapWrap').getBoundingClientRect(), c = canvas.getBoundingClientRect();
     const ox = c.left - wrap.left, oy = c.top - wrap.top;
     const pw = pop.offsetWidth, ph = pop.offsetHeight, gap = 6;
-    let left = ox + (at.x + 1) * tile + gap;
-    if (left + pw > ox + COLS * tile) left = ox + at.x * tile - gap - pw;
-    left = clamp(left, ox, ox + COLS * tile - pw);
-    const top = clamp(oy + at.y * tile + tile / 2 - ph / 2, oy, oy + ROWS * tile - ph);
+    const [left, top] = popSpot(at, ox, oy, pw, ph, gap);
     pop.style.left = left + 'px'; pop.style.top = top + 'px';
+}
+// メニューを置く位置。関わるユニット（行動する味方・相手・援護する味方）に重ならず、ほかのユニットもなるべく隠さない所を選ぶ
+function popKeepTiles(at) {
+    const keep = [at];
+    if (ui.sel && ui.sel !== at) keep.push(ui.sel);
+    if (ui.mode === 'confirm' && ui.action === 'attack') {
+        const sup = supportFor(ui.sel, ui.target);
+        if (sup) keep.push(sup.u);
+    }
+    return keep;
+}
+function popSpot(at, ox, oy, pw, ph, gap) {
+    const W = COLS * tile, H = ROWS * tile;
+    const cx = ox + at.x * tile, cy = oy + at.y * tile;
+    const midY = cy + tile / 2 - ph / 2, midX = cx + tile / 2 - pw / 2;
+    const cands = [
+        [cx + tile + gap, midY], [cx - gap - pw, midY],
+        [midX, cy + tile + gap], [midX, cy - gap - ph],
+        [cx + tile + gap, cy + tile + gap - ph], [cx - gap - pw, cy + tile + gap - ph],
+        [cx + tile + gap, cy - gap], [cx - gap - pw, cy - gap],
+    ];
+    const keep = popKeepTiles(at);
+    let best = null, bestCost = Infinity;
+    cands.forEach(([l, t], i) => {
+        const L = clamp(l, ox, ox + W - pw), T = clamp(t, oy, oy + H - ph);
+        let cost = i * 0.01 + (Math.abs(L - l) + Math.abs(T - t)) / tile;
+        for (const k of game.units) {
+            if (k.hp <= 0) continue;
+            const kx = ox + k.x * tile, ky = oy + k.y * tile;
+            const w = Math.min(L + pw, kx + tile) - Math.max(L, kx), h = Math.min(T + ph, ky + tile) - Math.max(T, ky);
+            if (w > 0 && h > 0) cost += (keep.includes(k) ? 10 : 1) * (w * h) / (tile * tile);
+        }
+        if (cost < bestCost) { bestCost = cost; best = [L, T]; }
+    });
+    return best;
 }
 function renderHeader() {
     $('#turn').textContent = game ? `ターン ${game.turn}` : '';

@@ -168,6 +168,7 @@ try {
     await clickTile(...await ev(`[game.units.find(u=>u.id==='e2').x, game.units.find(u=>u.id==='e2').y]`));
     ok('予測に援護が出る', await waitFor(`ui.mode === 'confirm' && !!document.querySelector('.fc-sup')`));
     await shot('pc-support');
+    ok('メニューが関わるユニットに重ならない', await ev(`(()=>{ const p = document.querySelector('#pop').getBoundingClientRect(), c = canvas.getBoundingClientRect(); const s = supportFor(ui.sel, ui.target); return [ui.sel, ui.target, s && s.u].filter(Boolean).every(k => { const x = c.left + k.x * tile, y = c.top + k.y * tile; return p.right <= x + 1 || p.left >= x + tile - 1 || p.bottom <= y + 1 || p.top >= y + tile - 1; }); })()`));
     await ev(`Math.random = () => 0.01; true`);
     await clickSel('#pop button[data-act="go"]');
     await waitFor(`!document.querySelector('#levelup').hidden || ui.mode === 'idle'`, 20000);
