@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.2';
+const APP_VERSION = '0.3';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 1;
@@ -345,6 +345,7 @@ function showResult() {
 // ---------- 自軍の番 ----------
 function clearSel() {
     ui.sel = null; ui.origin = null; ui.reach = null; ui.action = null; ui.targets = []; ui.target = null;
+    ui.autoMove = false; ui.lastHover = null;
 }
 async function phaseHeal(team) {
     let any = false;
@@ -371,6 +372,37 @@ function selectUnit(u) {
     clearSel();
     ui.sel = u; ui.origin = { x: u.x, y: u.y }; ui.reach = reachable(u);
     ui.mode = 'move'; ui.inspect = null; ui.focus = u;
+    renderAll();
+}
+// 移動範囲の中から、相手 t を攻撃（回復）できる立ち位置を選ぶ
+function spotsFor(u, t) {
+    const w = WEAPONS[u.weapon];
+    if (w.staff ? (t.team !== 'player' || t === u || t.hp >= t.s.hp) : t.team !== 'enemy') return [];
+    const out = [];
+    for (const k of ui.reach.tiles.keys()) {
+        const [x, y] = unkey(k);
+        const o = unitAt(x, y);
+        if (o && o !== u) continue;
+        const r = manhattan(x, y, t.x, t.y);
+        if (r >= w.min && r <= w.max) out.push(k);
+    }
+    return out;
+}
+function pickSpot(u, t) {
+    const spots = spotsFor(u, t);
+    if (!spots.length) return null;
+    if (ui.lastHover && spots.includes(ui.lastHover)) return ui.lastHover;
+    const here = key(u.x, u.y);
+    if (spots.includes(here)) return here;
+    const score = (k) => { const tr = terrAt(...unkey(k)); return tr.avoid + tr.def * 10 - ui.reach.tiles.get(k) * 0.1; };
+    return spots.reduce((a, b) => score(b) > score(a) ? b : a);
+}
+async function moveAndTarget(t) {
+    const u = ui.sel, [x, y] = unkey(pickSpot(u, t));
+    ui.mode = 'busy'; renderAll();
+    if (x !== u.x || y !== u.y) await animateMove(u, pathTo(ui.reach, u, x, y));
+    const a = actionsFor(u).find(v => v.id !== 'wait');
+    ui.autoMove = true; ui.action = a.id; ui.targets = a.targets; ui.target = t; ui.mode = 'confirm';
     renderAll();
 }
 async function moveSelected(x, y) {
@@ -426,7 +458,12 @@ function cancel() {
         u.x = ui.origin.x; u.y = ui.origin.y;
         ui.reach = reachable(u); ui.mode = 'move';
     } else if (ui.mode === 'target' || ui.mode === 'confirm') {
-        ui.mode = 'action'; ui.action = null; ui.targets = []; ui.target = null;
+        ui.action = null; ui.targets = []; ui.target = null;
+        if (ui.autoMove) {
+            const u = ui.sel;
+            u.x = ui.origin.x; u.y = ui.origin.y;
+            ui.reach = reachable(u); ui.mode = 'move'; ui.autoMove = false;
+        } else ui.mode = 'action';
     } else if (ui.mode === 'idle') { ui.inspect = null; ui.danger = false; }
     renderAll();
 }
@@ -443,10 +480,17 @@ function onTap(x, y) {
         case 'move':
             ui.cursor = { x, y };
             if (u === ui.sel || (!u && ui.reach.tiles.has(key(x, y)))) return moveSelected(x, y);
+            if (u && pickSpot(ui.sel, u)) return moveAndTarget(u);
             if (u && u.team === 'player' && !u.acted) return selectUnit(u);
             clearSel(); ui.mode = 'idle'; ui.focus = u;
             ui.inspect = u && u.team === 'enemy' ? u : null;
             return renderAll();
+        case 'action': {
+            const a = actionsFor(ui.sel).find(v => v.targets && v.targets.includes(u));
+            if (!a) return;
+            ui.action = a.id; ui.targets = a.targets; ui.target = u; ui.mode = 'confirm';
+            return renderAll();
+        }
         case 'target':
         case 'confirm': {
             const t = ui.targets.find(v => v.x === x && v.y === y);
@@ -718,6 +762,10 @@ function draw(now) {
     if (!game) return;
     if (ui.hover && ['idle', 'move', 'target', 'confirm'].includes(ui.mode)) drawCursorRect(ui.hover.x, ui.hover.y, colors.cursor, now, false);
     if (ui.sel && ui.mode !== 'busy') drawCursorRect(ui.sel.x, ui.sel.y, colors.cursor, now, true);
+    if (ui.mode === 'move' && ui.hover) {
+        const h = unitAt(ui.hover.x, ui.hover.y), k = h && h !== ui.sel && pickSpot(ui.sel, h);
+        if (k) { const [sx, sy] = unkey(k); drawCursorRect(sx, sy, '#ffffff', now, true); }
+    }
     if (ui.target && ui.mode === 'confirm') drawCursorRect(ui.target.x, ui.target.y, '#ffffff', now, true);
     game.units.filter(u => u.alive).sort((a, b) => (a.ay ?? a.y) - (b.ay ?? b.y)).forEach(u => drawUnit(u, now));
     drawFloats(now);
@@ -766,9 +814,7 @@ function forecastCard() {
         return `<div class="card fc">
             <div class="fc-title">${iconSvg('heart')}<b>${t.name}</b>を回復</div>
             <div class="fc-heal">HP ${t.hp} → <b>${t.hp + amt}</b> / ${t.s.hp}</div>
-            ${targetPicker()}
-            <div class="btns"><button class="primary" data-act="go">${iconSvg('check')}<span>決定</span></button>
-            <button data-act="back">${iconSvg('back')}<span>もどる</span></button></div></div>`;
+        </div>`;
     }
     const r = manhattan(u.x, u.y, t.x, t.y);
     const A = calc(u, t, r), D = calc(t, u, r);
@@ -782,14 +828,7 @@ function forecastCard() {
           <tr><th>命中</th><td>${a[1]}</td><td>${d[1]}</td></tr>
           <tr><th>必殺</th><td>${a[2]}</td><td>${d[2]}</td></tr>
         </tbody></table>
-        ${targetPicker()}
-        <div class="btns"><button class="primary" data-act="go">${iconSvg('check')}<span>決定</span></button>
-        <button data-act="back">${iconSvg('back')}<span>もどる</span></button></div></div>`;
-}
-function targetPicker() {
-    if (ui.targets.length < 2) return '';
-    return `<div class="pick">${ui.targets.map((t, i) =>
-        `<button data-act="pick" data-i="${i}" aria-pressed="${ui.target === t}">${t.name}<small>HP ${t.hp}</small></button>`).join('')}</div>`;
+        </div>`;
 }
 function combatCard() {
     const { a, d } = ui.combat;
@@ -801,21 +840,42 @@ function renderPanel() {
     if (!game) { p.innerHTML = ''; return; }
     let html = '';
     if (ui.combat) html = combatCard();
-    else if (ui.mode === 'action') {
-        html = `<div class="card menu"><div class="menu-title">${ui.sel.name}の行動</div>
-            ${actionsFor(ui.sel).map(a => `<button data-act="${a.id}">${iconSvg(a.icon)}<span>${a.label}</span></button>`).join('')}
-            <button data-act="back">${iconSvg('back')}<span>もどる</span></button></div>`;
-    } else if (ui.mode === 'target') {
-        html = `<div class="card menu"><div class="menu-title">${ui.action === 'heal' ? '回復する相手' : '攻撃する相手'}</div>
-            ${ui.targets.map((t, i) => `<button data-act="pick" data-i="${i}">${iconSvg(CLASSES[t.cls].icon)}<span>${t.name}</span><small>HP ${t.hp} / ${t.s.hp}</small></button>`).join('')}
-            <button data-act="back">${iconSvg('back')}<span>もどる</span></button></div>`;
-    } else if (ui.mode === 'confirm') html = forecastCard();
+    else if (ui.mode === 'confirm') html = forecastCard();
+    else if (ui.mode === 'action' || ui.mode === 'target') html = unitCard(ui.sel);
     else {
         const u = (ui.hoverUnit && ui.hoverUnit.alive && ui.hoverUnit) || (ui.focus && ui.focus.alive && ui.focus) || null;
         html = u ? unitCard(u) : goalCard();
-        if (ui.mode === 'move') html += `<div class="btns"><button data-act="back">${iconSvg('back')}<span>もどる</span></button></div>`;
     }
     p.innerHTML = html;
+}
+// マップの上、動かしているユニットのすぐ横に出すメニュー
+function renderPop() {
+    const pop = $('#pop');
+    let html = '', at = null;
+    if (game && ui.sel && ui.mode === 'action') {
+        at = ui.sel;
+        html = actionsFor(ui.sel).map(a => `<button data-act="${a.id}">${iconSvg(a.icon)}<span>${a.label}</span></button>`).join('')
+            + `<button data-act="back">${iconSvg('back')}<span>もどる</span></button>`;
+    } else if (game && ui.sel && ui.mode === 'target') {
+        at = ui.sel;
+        html = `<div class="pop-title">${ui.action === 'heal' ? '回復する相手' : '攻撃する相手'}</div><button data-act="back">${iconSvg('back')}<span>もどる</span></button>`;
+    } else if (game && ui.target && ui.mode === 'confirm') {
+        at = ui.target;
+        const heal = ui.action === 'heal';
+        html = `<button class="primary" data-act="go">${iconSvg(heal ? 'heart' : CLASSES[ui.sel.cls].icon)}<span>${heal ? '回復する' : '攻撃する'}</span></button>`
+            + `<button data-act="back">${iconSvg('back')}<span>もどる</span></button>`;
+    }
+    if (!at) { pop.hidden = true; pop.innerHTML = ''; return; }
+    pop.innerHTML = html;
+    pop.hidden = false;
+    const wrap = $('#mapWrap').getBoundingClientRect(), c = canvas.getBoundingClientRect();
+    const ox = c.left - wrap.left, oy = c.top - wrap.top;
+    const pw = pop.offsetWidth, ph = pop.offsetHeight, gap = 6;
+    let left = ox + (at.x + 1) * tile + gap;
+    if (left + pw > ox + COLS * tile) left = ox + at.x * tile - gap - pw;
+    left = clamp(left, ox, ox + COLS * tile - pw);
+    const top = clamp(oy + at.y * tile + tile / 2 - ph / 2, oy, oy + ROWS * tile - ph);
+    pop.style.left = left + 'px'; pop.style.top = top + 'px';
 }
 function renderHeader() {
     $('#turn').textContent = game ? `ターン ${game.turn}` : '';
@@ -828,9 +888,9 @@ function renderHeader() {
     $('#btnDanger').setAttribute('aria-pressed', String(ui.danger));
     $('#btnRestart').disabled = ui.mode === 'busy';
 }
-function renderAll() { renderHeader(); renderPanel(); }
+function renderAll() { renderHeader(); renderPanel(); renderPop(); }
 
-$('#panel').addEventListener('click', (e) => {
+function onMenuClick(e) {
     const b = e.target.closest('button[data-act]');
     if (!b || b.disabled) return;
     const act = b.dataset.act;
@@ -838,7 +898,9 @@ $('#panel').addEventListener('click', (e) => {
     if (act === 'go') return execute();
     if (act === 'pick') { ui.target = ui.targets[+b.dataset.i]; ui.mode = 'confirm'; return renderAll(); }
     if (ui.mode === 'action') chooseAction(act);
-});
+}
+$('#panel').addEventListener('click', onMenuClick);
+$('#pop').addEventListener('click', onMenuClick);
 
 // ---------- 入力 ----------
 function tileFromEvent(e) {
@@ -859,6 +921,7 @@ canvas.addEventListener('pointermove', (e) => {
     const t = tileFromEvent(e);
     ui.hover = t;
     const u = t ? unitAt(t.x, t.y) : null;
+    if (ui.mode === 'move' && t && (!u || u === ui.sel) && ui.reach.tiles.has(key(t.x, t.y))) ui.lastHover = key(t.x, t.y);
     if (u !== ui.hoverUnit) { ui.hoverUnit = u; if (ui.mode === 'idle' || ui.mode === 'move') renderPanel(); }
 });
 canvas.addEventListener('pointerleave', () => {
@@ -915,7 +978,7 @@ $('#btnAgain').addEventListener('click', () => { hideOverlay('#result'); startGa
 
 fillIcons();
 applyTheme();
-new ResizeObserver(resize).observe($('#mapWrap'));
+new ResizeObserver(() => { resize(); renderPop(); }).observe($('#mapWrap'));
 resize();
 requestAnimationFrame(loop);
 if (window.VersionHistory) VersionHistory.attach($('#ver'), 'version.json');

@@ -105,10 +105,24 @@ try {
     await shot('pc-move');
     await clickTile(4, 8);
     ok('動くと行動の選択になる', await waitFor(`ui.mode === 'action'`) && await ev(`ui.sel.x === 4 && ui.sel.y === 8`));
-    await clickSel('#panel button[data-act="back"]');
+    ok('行動のメニューがマップの上に出る', await ev(`(()=>{ const p = document.querySelector('#pop'), r = p.getBoundingClientRect(), c = canvas.getBoundingClientRect(); return !p.hidden && r.left >= c.left - 1 && r.right <= c.right + 1 && r.top >= c.top - 1 && r.bottom <= c.bottom + 1; })()`));
+    ok('横の欄にはボタンを出さない', await ev(`!document.querySelector('#panel button')`));
+    await shot('pc-action');
+    await clickSel('#pop button[data-act="back"]');
     ok('もどると元の位置', await ev(`ui.mode === 'move' && ui.sel.x === 4 && ui.sel.y === 11`));
-    await clickSel('#panel button[data-act="back"]');
-    ok('もう一度もどると選択が外れる', await ev(idle));
+    await clickTile(9, 0);
+    ok('範囲の外を押すと選択が外れる', await ev(idle));
+
+    // 移動の範囲の中の敵を押すと、隣へ動いて予測が出る
+    await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); r.x = 1; r.y = 9; renderAll(); })()`);
+    await clickTile(1, 9);
+    await clickTile(1, 6);
+    ok('敵を押すと隣へ動いて予測が出る', await waitFor(`ui.mode === 'confirm' && ui.target.id === 'e1' && manhattan(ui.sel.x, ui.sel.y, 1, 6) === 1`));
+    ok('決定のボタンが相手の横に出る', await ev(`!!document.querySelector('#pop button[data-act="go"]')`));
+    await shot('pc-quick');
+    await clickSel('#pop button[data-act="back"]');
+    ok('もどると動く前の位置で移動の選択', await ev(`ui.mode === 'move' && ui.sel.x === 1 && ui.sel.y === 9`));
+    await ev(`cancel(); (()=>{ const r = game.units.find(u=>u.id==='rio'); r.x = 4; r.y = 11; renderAll(); })()`);
 
     // 移動のコスト: 騎兵は丘に入れない
     ok('騎兵は丘に入れない', await ev(`(()=>{ const u = game.units.find(u=>u.id==='sena'); return costAt(u, 6, 9) === Infinity && costAt(game.units.find(u=>u.id==='rio'), 6, 9) === 3; })()`));
@@ -118,14 +132,14 @@ try {
     await clickTile(1, 7);
     await clickTile(1, 7);
     ok('その場で行動を選べる', await waitFor(`ui.mode === 'action'`));
-    ok('攻撃が選べる', await ev(`!!document.querySelector('#panel button[data-act="attack"]')`));
-    await clickSel('#panel button[data-act="attack"]');
+    ok('攻撃が選べる', await ev(`!!document.querySelector('#pop button[data-act="attack"]')`));
+    await clickSel('#pop button[data-act="attack"]');
     ok('相手が 1 人なら予測がすぐ出る', await ev(`ui.mode === 'confirm' && ui.target.id === 'e1'`));
     ok('予測の数が計算と合う', await ev(`(()=>{ const a = calc(ui.sel, ui.target, 1); return document.querySelector('.fc tbody tr:nth-child(3) td').textContent == String(a.hit); })()`));
     await shot('pc-forecast');
     await ev(`Math.random = () => 0.5; true`);
     const hp0 = await ev(`game.units.find(u=>u.id==='e1').hp`);
-    await clickSel('#panel button[data-act="go"]');
+    await clickTile(1, 6);
     await waitFor(`!document.querySelector('#levelup').hidden || ui.mode === 'idle'`);
     const hp1 = await ev(`game.units.find(u=>u.id==='e1').hp`);
     ok('攻撃でHPが減る', hp1 < hp0, `${hp0} -> ${hp1}`);
@@ -142,9 +156,9 @@ try {
     // 回復
     await ev(`(()=>{ const y = game.units.find(u=>u.id==='yuno'), g = game.units.find(u=>u.id==='gard'); g.hp = 10; y.x = 3; y.y = 9; g.x = 3; g.y = 10; renderAll(); })()`);
     await clickTile(3, 9); await clickTile(3, 9);
-    ok('回復が選べる', await waitFor(`!!document.querySelector('#panel button[data-act="heal"]')`));
-    await clickSel('#panel button[data-act="heal"]');
-    await clickSel('#panel button[data-act="go"]');
+    ok('回復が選べる', await waitFor(`!!document.querySelector('#pop button[data-act="heal"]')`));
+    await clickSel('#pop button[data-act="heal"]');
+    await clickSel('#pop button[data-act="go"]');
     ok('回復でHPが増える', await waitFor(`${idle} && game.units.find(u=>u.id==='gard').hp > 10`));
 
     // 敵の範囲
@@ -173,9 +187,9 @@ try {
     await ev(`(()=>{ const b = game.units.find(u=>u.boss), r = game.units.find(u=>u.id==='rio'); b.hp = 1; game.units.filter(u=>u.alive && u!==r && u.x===4 && u.y===1).forEach(u=>{u.x=9;u.y=11;}); r.x = 4; r.y = 1; r.acted = false; renderAll(); Math.random = () => 0; })()`);
     await clickTile(4, 1); await clickTile(4, 1);
     await waitFor(`ui.mode === 'action'`);
-    await clickSel('#panel button[data-act="attack"]');
+    await clickSel('#pop button[data-act="attack"]');
     await ev(`(()=>{ const b = game.units.find(u=>u.boss); if (ui.mode === 'target') { ui.target = b; ui.mode = 'confirm'; renderAll(); } })()`);
-    await clickSel('#panel button[data-act="go"]');
+    await clickSel('#pop button[data-act="go"]');
     await waitFor(`!document.querySelector('#levelup').hidden || !document.querySelector('#result').hidden`);
     if (await ev(`!document.querySelector('#levelup').hidden`)) await clickSel('#levelup button');
     ok('ボルグを倒すと勝利', await waitFor(`!document.querySelector('#result').hidden && game.over === 'win'`));
@@ -229,11 +243,11 @@ try {
         ok(`${w}x${h} はみ出さない`, fit.right <= w + 1 && fit.bottom <= h + 1 && fit.sw <= w, JSON.stringify(fit));
         ok(`${w}x${h} マスが小さすぎない`, fit.tile >= 26, 'tile=' + fit.tile);
         await shot(`${w}x${h}-move`);
-        await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); clearSel(); r.x = 1; r.y = 7; renderAll(); })()`);
+        await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); clearSel(); ui.mode = 'idle'; r.x = 1; r.y = 7; renderAll(); })()`);
         await clickTile(1, 7); await clickTile(1, 7);
         await waitFor(`ui.mode === 'action'`);
         await shot(`${w}x${h}-action`);
-        await clickSel('#panel button[data-act="attack"]');
+        await clickSel('#pop button[data-act="attack"]');
         await shot(`${w}x${h}-forecast`);
     }
     // 公開用のファイルと版がそろっているか

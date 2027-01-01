@@ -59,7 +59,7 @@ header h1 { margin: 0; font-size: 18px; letter-spacing: .02em; }
 .phase.enemy { background: var(--red); }
 .phase:empty { display: none; }
 .hbtns { margin-left: auto; display: flex; gap: 6px; }
-.hbtns button, .btns button, .menu button, .seg button, #btnRestart, .dlg-head button {
+.hbtns button, .btns button, .menu button, .pop button, .seg button, #btnRestart, .dlg-head button {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     min-height: 40px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); white-space: nowrap;
 }
@@ -203,3 +203,12 @@ dialog.settings::backdrop { background: rgba(0, 0, 0, .5); }
 @media (prefers-reduced-motion: reduce) {
     .banner, .bar i { transition: none; }
 }
+
+/* マップの上に出す行動のメニュー */
+.pop {
+    position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 4px; padding: 6px; min-width: 124px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+}
+.pop[hidden] { display: none; }
+.pop button { justify-content: flex-start; min-height: 40px; font-size: 15px; padding: 6px 10px; }
+.pop-title { font-size: 13px; font-weight: 700; color: var(--muted); padding: 2px 4px; }
