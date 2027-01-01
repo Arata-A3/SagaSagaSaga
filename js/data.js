@@ -51,25 +51,37 @@ const CLASSES = {
     chief: { name: '頭目', move: 'foot', mov: 5, icon: 'axe' },
 };
 
+// スキル（1 人 1 つ）
+const SKILLS = {
+    rally: { name: '奮起', desc: 'HP が半分以下のとき、与えるダメージ+3' },
+    guard: { name: '守りの構え', desc: '攻撃を仕掛けられたとき、守備+4' },
+    charge: { name: '突撃', desc: '動いたマス数だけ与えるダメージが上がる。最大+4' },
+    aim: { name: '狙い撃ち', desc: '動かずに攻撃すると、命中+20・必殺+10' },
+    circle: { name: '癒しの輪', desc: '自軍の番のはじめに、隣の味方の HP を 3 回復' },
+    backswing: { name: '返し斧', desc: '反撃のとき、与えるダメージ+3' },
+};
+// 連携: 隣の味方 1 人につき命中・回避が上がる。攻撃を仕掛けると、隣の味方が援護攻撃する
+const LINK_BONUS = 10, LINK_MAX = 2;
+
 const STAT_KEYS = ['hp', 'str', 'mag', 'skl', 'spd', 'lck', 'def', 'res'];
 const STAT_NAMES = { hp: 'HP', str: '力', mag: '魔力', skl: '技', spd: '速さ', lck: '幸運', def: '守備', res: '魔防' };
 const MAX_LV = 20;
 
 // ai: charge = 近くの相手へ向かう / range = 届く相手がいれば攻める / hold = その場から動かない
 const UNIT_DEFS = [
-    { id: 'rio', name: 'リオ', cls: 'lord', team: 'player', lv: 1, x: 4, y: 11, weapon: 'sword', lord: true,
+    { id: 'rio', skill: 'rally', name: 'リオ', cls: 'lord', team: 'player', lv: 1, x: 4, y: 11, weapon: 'sword', lord: true,
       s: { hp: 20, str: 6, mag: 1, skl: 7, spd: 8, lck: 6, def: 5, res: 2 },
       g: { hp: 70, str: 45, mag: 10, skl: 50, spd: 55, lck: 50, def: 30, res: 25 } },
-    { id: 'gard', name: 'ガルド', cls: 'knight', team: 'player', lv: 2, x: 3, y: 10, weapon: 'lance',
+    { id: 'gard', skill: 'guard', name: 'ガルド', cls: 'knight', team: 'player', lv: 2, x: 3, y: 10, weapon: 'lance',
       s: { hp: 24, str: 8, mag: 0, skl: 4, spd: 2, lck: 2, def: 11, res: 0 },
       g: { hp: 80, str: 50, mag: 5, skl: 35, spd: 20, lck: 25, def: 55, res: 10 } },
-    { id: 'sena', name: 'セナ', cls: 'cav', team: 'player', lv: 1, x: 6, y: 11, weapon: 'lance',
+    { id: 'sena', skill: 'charge', name: 'セナ', cls: 'cav', team: 'player', lv: 1, x: 6, y: 11, weapon: 'lance',
       s: { hp: 19, str: 6, mag: 0, skl: 5, spd: 7, lck: 4, def: 6, res: 1 },
       g: { hp: 65, str: 40, mag: 5, skl: 40, spd: 45, lck: 35, def: 30, res: 15 } },
-    { id: 'mina', name: 'ミナ', cls: 'archer', team: 'player', lv: 1, x: 2, y: 11, weapon: 'bow',
+    { id: 'mina', skill: 'aim', name: 'ミナ', cls: 'archer', team: 'player', lv: 1, x: 2, y: 11, weapon: 'bow',
       s: { hp: 16, str: 5, mag: 0, skl: 7, spd: 6, lck: 4, def: 3, res: 1 },
       g: { hp: 55, str: 40, mag: 5, skl: 55, spd: 45, lck: 40, def: 20, res: 20 } },
-    { id: 'yuno', name: 'ユノ', cls: 'priest', team: 'player', lv: 1, x: 5, y: 10, weapon: 'staff',
+    { id: 'yuno', skill: 'circle', name: 'ユノ', cls: 'priest', team: 'player', lv: 1, x: 5, y: 10, weapon: 'staff',
       s: { hp: 15, str: 0, mag: 5, skl: 3, spd: 5, lck: 7, def: 1, res: 6 },
       g: { hp: 45, str: 5, mag: 50, skl: 30, spd: 40, lck: 55, def: 15, res: 45 } },
 
@@ -87,7 +99,7 @@ const UNIT_DEFS = [
       s: { hp: 18, str: 6, mag: 0, skl: 5, spd: 5, lck: 1, def: 2, res: 0 } },
     { id: 'e7', name: '山賊', cls: 'bandit', team: 'enemy', lv: 3, x: 1, y: 1, weapon: 'axe', ai: 'range',
       s: { hp: 22, str: 7, mag: 0, skl: 3, spd: 3, lck: 0, def: 4, res: 0 } },
-    { id: 'boss', name: 'ボルグ', cls: 'chief', team: 'enemy', lv: 6, x: 4, y: 0, weapon: 'steelAxe', ai: 'hold', boss: true,
+    { id: 'boss', skill: 'backswing', name: 'ボルグ', cls: 'chief', team: 'enemy', lv: 6, x: 4, y: 0, weapon: 'steelAxe', ai: 'hold', boss: true,
       s: { hp: 28, str: 9, mag: 0, skl: 5, spd: 5, lck: 2, def: 5, res: 1 } },
 ];
 

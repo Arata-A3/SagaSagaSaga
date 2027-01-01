@@ -213,3 +213,10 @@ dialog.settings::backdrop { background: rgba(0, 0, 0, .5); }
 .pop button { justify-content: flex-start; min-height: 40px; font-size: 15px; padding: 6px 10px; }
 .pop-title { font-size: 13px; font-weight: 700; color: var(--muted); padding: 2px 4px; }
 #btnEnd.armed { background: var(--red); border-color: var(--red); color: #fff; }
+.sk { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--line); }
+.fc-tags { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-left: 56px; }
+.fc-tags div { display: flex; flex-wrap: wrap; gap: 3px; justify-content: center; }
+.fc-tags:not(:has(.sk)) { display: none; }
+.fc-sup { display: flex; align-items: center; gap: 6px; font-size: 14px; padding: 6px 8px; border-radius: 8px; background: var(--panel2); }
+.fc-sup svg { width: 1.2em; height: 1.2em; }
+.fc-sup small { margin-left: auto; color: var(--muted); }

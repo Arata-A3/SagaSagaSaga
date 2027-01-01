@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.4';
+const APP_VERSION = '0.5';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 1;
@@ -182,15 +182,42 @@ function dangerTiles(list) {
 }
 
 // ---------- 戦闘の計算 ----------
-function calc(a, d, r, dTerr = terrAt(d.x, d.y)) {
+// 隣にいる味方の数（連携の上限まで）
+function linkCount(u, x = u.x, y = u.y) {
+    return Math.min(LINK_MAX, living(u.team).filter(v => v !== u && manhattan(v.x, v.y, x, y) === 1).length);
+}
+// a が d を攻撃するときの数。o.ap / o.dp は仮の位置、o.init は仕掛けた側、o.moved は仕掛けた側が動いたマス数
+function calc(a, d, r, o = {}) {
     const w = WEAPONS[a.weapon];
     if (w.staff || r < w.min || r > w.max) return null;
+    const ap = o.ap || a, dp = o.dp || d, dTerr = terrAt(dp.x, dp.y);
+    const notes = [];
+    let dmgUp = 0, defUp = 0, hitUp = linkCount(a, ap.x, ap.y) * LINK_BONUS, avoidUp = linkCount(d, dp.x, dp.y) * LINK_BONUS, critUp = 0;
+    if (a.skill === 'rally' && a.hp * 2 <= a.s.hp) { dmgUp += 3; notes.push([a, 'rally']); }
+    if (a.skill === 'charge' && o.init === a && o.moved > 0) { dmgUp += Math.min(4, o.moved); notes.push([a, 'charge']); }
+    if (a.skill === 'aim' && o.init === a && !o.moved) { hitUp += 20; critUp += 10; notes.push([a, 'aim']); }
+    if (a.skill === 'backswing' && o.init && o.init !== a) { dmgUp += 3; notes.push([a, 'backswing']); }
+    if (d.skill === 'guard' && o.init && o.init !== d) { defUp += 4; notes.push([d, 'guard']); }
     return {
-        dmg: Math.max(0, a.s.str + w.might - (d.s.def + dTerr.def)),
-        hit: clamp(a.s.skl * 2 + Math.floor(a.s.lck / 2) + w.hit - (d.s.spd * 2 + d.s.lck + dTerr.avoid), 0, 100),
-        crit: clamp(Math.floor(a.s.skl / 2) + w.crit - d.s.lck, 0, 100),
+        dmg: Math.max(0, a.s.str + w.might + dmgUp - (d.s.def + dTerr.def + defUp)),
+        hit: clamp(a.s.skl * 2 + Math.floor(a.s.lck / 2) + w.hit + hitUp - (d.s.spd * 2 + d.s.lck + dTerr.avoid + avoidUp), 0, 100),
+        crit: clamp(Math.floor(a.s.skl / 2) + w.crit + critUp - d.s.lck, 0, 100),
         doubles: a.s.spd >= d.s.spd + 4,
+        notes,
     };
+}
+// a が d に仕掛けるとき、a の隣から援護攻撃する味方。相手との距離は問わない（ap は a の仮の位置）
+function supportFor(a, d, ap = a) {
+    let best = null;
+    for (const v of living(a.team)) {
+        if (v === a || manhattan(v.x, v.y, ap.x, ap.y) !== 1) continue;
+        if (WEAPONS[v.weapon].staff) continue;
+        const st = calc(v, d, WEAPONS[v.weapon].min, { ap: v });
+        if (!st || st.dmg <= 0) continue;
+        const s2 = { ...st, dmg: Math.max(1, Math.floor(st.dmg / 2)), doubles: false };
+        if (!best || s2.dmg * s2.hit > best.st.dmg * best.st.hit) best = { u: v, st: s2 };
+    }
+    return best;
 }
 function expFor(p, e, killed, didDamage) {
     if (p.lv >= MAX_LV) return 0;
@@ -266,25 +293,38 @@ async function killUnit(u) {
     await tween(450, k => { u.fade = 1 - k; });
     u.alive = false; delete u.fade;
 }
-async function doCombat(a, d) {
+async function doCombat(a, d, moved = 0) {
     const r = manhattan(a.x, a.y, d.x, d.y);
-    const A = calc(a, d, r), D = calc(d, a, r);
+    const o = { init: a, moved };
+    const A = calc(a, d, r, o), D = calc(d, a, r, o);
+    const sup = supportFor(a, d);
     const seq = [[a, d, A]];
+    if (sup) seq.push([sup.u, d, sup.st]);
     if (D) seq.push([d, a, D]);
     if (A.doubles) seq.push([a, d, A]);
     if (D && D.doubles) seq.push([d, a, D]);
-    const dealt = { [a.id]: false, [d.id]: false };
+    const dealt = new Set();
+    let killer = null;
     ui.combat = { a, d };
     renderPanel();
     await wait(250);
     for (const [x, y, st] of seq) {
         if (x.hp <= 0 || y.hp <= 0) break;
-        if (await strike(x, y, st) > 0) dealt[x.id] = true;
+        if (await strike(x, y, st) > 0) dealt.add(x);
+        if (y.hp <= 0) killer = x;
     }
     for (const u of [a, d]) if (u.hp <= 0) await killUnit(u);
     ui.combat = null;
-    const p = a.team === 'player' ? a : d, e = p === a ? d : a;
-    if (p.alive) await gainExp(p, expFor(p, e, !e.alive, dealt[p.id]));
+    // 経験値は戦った自軍のユニットそれぞれに入る。援護した味方は少なめ
+    const e = a.team === 'enemy' ? a : d;
+    const ps = [a.team === 'player' ? a : d];
+    if (sup && sup.u.team === 'player') ps.push(sup.u);
+    for (const p of ps) {
+        if (!p.alive) continue;
+        let x = expFor(p, e, killer === p, dealt.has(p));
+        if (sup && p === sup.u && killer !== p) x = Math.ceil(x / 2);
+        await gainExp(p, x);
+    }
     checkOver();
 }
 async function doHeal(h, t) {
@@ -358,12 +398,23 @@ async function phaseHeal(team) {
     }
     if (any) { renderPanel(); await wait(650); }
 }
+async function circleHeal(team) {
+    let any = false;
+    for (const h of living(team).filter(u => u.skill === 'circle')) {
+        for (const v of living(team)) {
+            if (v === h || manhattan(v.x, v.y, h.x, h.y) !== 1 || v.hp >= v.s.hp) continue;
+            const amt = Math.min(v.s.hp - v.hp, 3);
+            v.hp += amt; addFloat(v.x, v.y, `+${amt}`, 'heal'); any = true;
+        }
+    }
+    if (any) { renderPanel(); await wait(650); }
+}
 async function beginPlayerPhase(fresh) {
     game.phase = 'player';
     ui.mode = 'busy'; clearSel(); renderAll();
     if (fresh) living('player').forEach(u => { u.acted = false; });
     await banner(`ターン ${game.turn}`, '自軍の番', 'player');
-    if (fresh) await phaseHeal('player');
+    if (fresh) { await phaseHeal('player'); await circleHeal('player'); }
     saveGame();
     ui.mode = 'idle';
     renderAll();
@@ -419,7 +470,7 @@ function actionsFor(u) {
         const t = living('player').filter(v => v !== u && v.hp < v.s.hp && manhattan(u.x, u.y, v.x, v.y) === 1);
         if (t.length) list.push({ id: 'heal', label: '回復', icon: 'heart', targets: t });
     } else {
-        const t = living('enemy').filter(e => calc(u, e, manhattan(u.x, u.y, e.x, e.y)));
+        const t = living('enemy').filter(e => calc(u, e, manhattan(u.x, u.y, e.x, e.y), { init: u }));
         if (t.length) list.push({ id: 'attack', label: '攻撃', icon: CLASSES[u.cls].icon, targets: t });
     }
     list.push({ id: 'wait', label: '待機', icon: 'check' });
@@ -437,7 +488,7 @@ async function execute() {
     const u = ui.sel, t = ui.target;
     if (!u || !t) return;
     ui.mode = 'busy'; renderAll();
-    if (ui.action === 'attack') await doCombat(u, t);
+    if (ui.action === 'attack') await doCombat(u, t, manhattan(ui.origin.x, ui.origin.y, u.x, u.y));
     else await doHeal(u, t);
     if (game.over) return;
     finishUnit(u);
@@ -530,11 +581,14 @@ function bestAttack(e, reach) {
         const [tx, ty] = unkey(k);
         for (const p of living('player')) {
             const r = manhattan(tx, ty, p.x, p.y);
-            const A = calc(e, p, r);
+            const o = { ap: { x: tx, y: ty }, init: e, moved: manhattan(e.x, e.y, tx, ty) };
+            const A = calc(e, p, r, o);
             if (!A || A.dmg <= 0) continue;
-            const D = calc(p, e, r, terrAt(tx, ty));
+            const D = calc(p, e, r, { dp: { x: tx, y: ty }, init: e });
+            const sup = supportFor(e, p, { x: tx, y: ty });
             const times = A.doubles ? 2 : 1;
-            let score = A.dmg * A.hit / 100 * times + (A.dmg * times >= p.hp ? 50 : 0) + A.hit * 0.05;
+            const sd = sup ? sup.st.dmg * sup.st.hit / 100 : 0;
+            let score = A.dmg * A.hit / 100 * times + sd + (A.dmg * times + (sup ? sup.st.dmg : 0) >= p.hp ? 50 : 0) + A.hit * 0.05;
             if (D) score -= D.dmg * D.hit / 100 * (D.doubles ? 2 : 1) * 0.4;
             score += terrAt(tx, ty).avoid * 0.05 - (reach.tiles.get(k) || 0) * 0.01;
             if (!best || score > best.score) best = { x: tx, y: ty, target: p, score };
@@ -563,9 +617,10 @@ async function enemyAct(e) {
     const reach = e.ai === 'hold' ? { tiles: new Map([[key(e.x, e.y), 0]]), prev: new Map() } : reachable(e);
     const plan = bestAttack(e, reach);
     if (plan) {
+        const moved = manhattan(e.x, e.y, plan.x, plan.y);
         if (plan.x !== e.x || plan.y !== e.y) await animateMove(e, pathTo(reach, e, plan.x, plan.y));
         await wait(150);
-        await doCombat(e, plan.target);
+        await doCombat(e, plan.target, moved);
         return;
     }
     if (e.ai === 'charge') {
@@ -766,7 +821,11 @@ function draw(now) {
         const h = unitAt(ui.hover.x, ui.hover.y), k = h && h !== ui.sel && pickSpot(ui.sel, h);
         if (k) { const [sx, sy] = unkey(k); drawCursorRect(sx, sy, '#ffffff', now, true); }
     }
-    if (ui.target && ui.mode === 'confirm') drawCursorRect(ui.target.x, ui.target.y, '#ffffff', now, true);
+    if (ui.target && ui.mode === 'confirm') {
+        drawCursorRect(ui.target.x, ui.target.y, '#ffffff', now, true);
+        const sup = ui.action === 'attack' && supportFor(ui.sel, ui.target);
+        if (sup) drawCursorRect(sup.u.x, sup.u.y, '#8ce99a', now, true);
+    }
     game.units.filter(u => u.alive).sort((a, b) => (a.ay ?? a.y) - (b.ay ?? b.y)).forEach(u => drawUnit(u, now));
     drawFloats(now);
 }
@@ -787,6 +846,7 @@ function unitCard(u) {
         <div class="stats">${STAT_KEYS.filter(k => k !== 'hp').map(k => `<div><span>${STAT_NAMES[k]}</span><b>${u.s[k]}</b></div>`).join('')}
           <div><span>移動</span><b>${mov(u)}</b></div></div>
         <div class="line">${iconSvg(CLASSES[u.cls].icon)}<span>${w.name}</span><small>${wInfo}</small></div>
+        ${u.skill ? `<div class="line"><b class="sk">${SKILLS[u.skill].name}</b><small>${SKILLS[u.skill].desc}</small></div>` : ''}
         <div class="line">${terrainText(t)}</div>
       </div>`;
 }
@@ -817,9 +877,15 @@ function forecastCard() {
         </div>`;
     }
     const r = manhattan(u.x, u.y, t.x, t.y);
-    const A = calc(u, t, r), D = calc(t, u, r);
+    const o = { init: u, moved: ui.origin ? manhattan(ui.origin.x, ui.origin.y, u.x, u.y) : 0 };
+    const A = calc(u, t, r, o), D = calc(t, u, r, o);
+    const sup = supportFor(u, t);
     const col = (st) => st ? [`${st.dmg}${st.doubles ? '<i>×2</i>' : ''}`, st.hit, st.crit] : ['—', '—', '—'];
     const a = col(A), d = col(D);
+    const notes = [...A.notes, ...(D ? D.notes : [])];
+    const tags = (v) => [linkCount(v) ? `連携+${linkCount(v) * LINK_BONUS}` : '', ...notes.filter(n => n[0] === v).map(n => SKILLS[n[1]].name)].filter(Boolean).map(x => `<span class="sk">${x}</span>`).join('');
+    const extra = `<div class="fc-tags"><div>${tags(u)}</div><div>${tags(t)}</div></div>`
+        + (sup ? `<div class="fc-sup">${iconSvg(CLASSES[sup.u.cls].icon)}<span><b>${sup.u.name}</b>の援護</span><small>威力 ${sup.st.dmg}・命中 ${sup.st.hit}</small></div>` : '');
     return `<div class="card fc">
         <table><thead><tr><th></th><th class="p">${u.name}</th><th class="e">${t.name}</th></tr></thead>
         <tbody>
@@ -828,6 +894,7 @@ function forecastCard() {
           <tr><th>命中</th><td>${a[1]}</td><td>${d[1]}</td></tr>
           <tr><th>必殺</th><td>${a[2]}</td><td>${d[2]}</td></tr>
         </tbody></table>
+        ${extra}
         </div>`;
 }
 function combatCard() {

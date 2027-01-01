@@ -141,7 +141,7 @@ try {
     ok('攻撃が選べる', await ev(`!!document.querySelector('#pop button[data-act="attack"]')`));
     await clickSel('#pop button[data-act="attack"]');
     ok('相手が 1 人なら予測がすぐ出る', await ev(`ui.mode === 'confirm' && ui.target.id === 'e1'`));
-    ok('予測の数が計算と合う', await ev(`(()=>{ const a = calc(ui.sel, ui.target, 1); return document.querySelector('.fc tbody tr:nth-child(3) td').textContent == String(a.hit); })()`));
+    ok('予測の数が計算と合う', await ev(`(()=>{ const a = calc(ui.sel, ui.target, 1, { init: ui.sel, moved: 0 }); return document.querySelector('.fc tbody tr:nth-child(3) td').textContent == String(a.hit); })()`));
     await shot('pc-forecast');
     await ev(`Math.random = () => 0.5; true`);
     const hp0 = await ev(`game.units.find(u=>u.id==='e1').hp`);
@@ -151,6 +151,29 @@ try {
     ok('攻撃でHPが減る', hp1 < hp0, `${hp0} -> ${hp1}`);
     ok('経験値が入る', await ev(`game.units.find(u=>u.id==='rio').exp > 0 || game.units.find(u=>u.id==='rio').lv > 1`));
     ok('行動済みになる', await waitFor(`${idle} && game.units.find(u=>u.id==='rio').acted`));
+
+    // 連携とスキル（数の計算）
+    ok('連携: 隣の味方で命中が上がる', await ev(`(()=>{ const U = id => game.units.find(u=>u.id===id); const r = U('rio'), g = U('gard'), e = U('e2'); const ox = [g.x, g.y]; g.x = 99; const a = calc(r, e, 1, { ap: { x: 7, y: 8 } }).hit; g.x = 6; g.y = 8; const b = calc(r, e, 1, { ap: { x: 7, y: 8 } }).hit; g.x = ox[0]; g.y = ox[1]; return b === Math.min(100, a + LINK_BONUS) || a === 100; })()`));
+    ok('スキル: 奮起', await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'), e = game.units.find(u=>u.id==='e2'); const h = r.hp; const a = calc(r, e, 1).dmg; r.hp = 5; const b = calc(r, e, 1).dmg; r.hp = h; return b === a + 3; })()`));
+    ok('スキル: 守りの構え', await ev(`(()=>{ const g = game.units.find(u=>u.id==='gard'), e = game.units.find(u=>u.id==='e2'); return calc(e, g, 1).dmg - calc(e, g, 1, { init: e }).dmg === Math.min(4, calc(e, g, 1).dmg); })()`));
+    ok('スキル: 突撃', await ev(`(()=>{ const s = game.units.find(u=>u.id==='sena'), e = game.units.find(u=>u.id==='e2'); return calc(s, e, 1, { init: s, moved: 6 }).dmg === calc(s, e, 1, { init: s, moved: 0 }).dmg + 4; })()`));
+    ok('スキル: 狙い撃ち', await ev(`(()=>{ const m = game.units.find(u=>u.id==='mina'), e = game.units.find(u=>u.id==='e2'); return calc(m, e, 2, { init: m, moved: 0 }).crit === calc(m, e, 2, { init: m, moved: 2 }).crit + 10; })()`));
+    ok('スキル: 返し斧', await ev(`(()=>{ const b = game.units.find(u=>u.boss), r = game.units.find(u=>u.id==='rio'); return calc(b, r, 1, { init: r }).dmg === calc(b, r, 1).dmg + 3; })()`));
+    ok('ユニットの欄にスキルが出る', await ev(`(()=>{ ui.focus = game.units.find(u=>u.id==='yuno'); renderPanel(); return document.querySelector('#panel').textContent.includes('癒しの輪'); })()`));
+
+    // 援護攻撃: リオの隣のガルドが援護する
+    await ev(`(()=>{ const U = id => game.units.find(u=>u.id===id); const e = U('e2'), r = U('rio'), g = U('gard'); r.acted = false; e.hp = e.s.hp; r.x = e.x; r.y = e.y + 1; g.x = e.x - 1; g.y = e.y + 1; g.hp = g.s.hp; renderAll(); window.__gexp = g.exp + g.lv * 100; })()`);
+    await ev(`(()=>{ const g = game.units.find(u=>u.id==='gard'), e = game.units.find(u=>u.id==='e2'); g.x = e.x - 1; g.y = e.y + 1; renderAll(); })()`);
+    await clickTile(...await ev(`[game.units.find(u=>u.id==='rio').x, game.units.find(u=>u.id==='rio').y]`));
+    await clickTile(...await ev(`[game.units.find(u=>u.id==='e2').x, game.units.find(u=>u.id==='e2').y]`));
+    ok('予測に援護が出る', await waitFor(`ui.mode === 'confirm' && !!document.querySelector('.fc-sup')`));
+    await shot('pc-support');
+    await ev(`Math.random = () => 0.01; true`);
+    await clickSel('#pop button[data-act="go"]');
+    await waitFor(`!document.querySelector('#levelup').hidden || ui.mode === 'idle'`, 20000);
+    while (await ev(`!document.querySelector('#levelup').hidden`)) { await clickSel('#levelup button'); await sleep(200); }
+    ok('援護した味方にも経験値が入る', await waitFor(`ui.mode === 'idle'`) && await ev(`(()=>{ const g = game.units.find(u=>u.id==='gard'); return g.exp + g.lv * 100 > window.__gexp; })()`));
+    await ev(`(()=>{ game.units.filter(u=>u.team==='player').forEach(u=>{ u.acted = false; }); const U = id => game.units.find(u=>u.id===id); U('rio').x = 1; U('rio').y = 7; U('gard').x = 3; U('gard').y = 10; renderAll(); })()`);
 
     // レベルアップ
     await ev(`(()=>{ const m = game.units.find(u=>u.id==='mina'); m.exp = 99; window.__lu = gainExp(m, 5); })()`);
