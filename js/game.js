@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.6';
+const APP_VERSION = '0.7';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 1;
@@ -124,6 +124,7 @@ function sanitize(p) {
         phase: p.phase === 'enemy' ? 'enemy' : 'player', over: null, units,
     };
 }
+setInterval(() => saveGame(), 10000);
 window.addEventListener('beforeunload', () => saveGame());
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveGame(); });
 
@@ -1052,6 +1053,13 @@ canvas.addEventListener('pointerleave', () => {
     ui.hover = null;
     if (ui.hoverUnit) { ui.hoverUnit = null; if (ui.mode === 'idle' || ui.mode === 'move') renderPanel(); }
 });
+// Space で直前に押したボタンがもう一度押されないようにする
+window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space') return;
+    e.preventDefault();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+});
+window.addEventListener('keyup', (e) => { if (e.code === 'Space') e.preventDefault(); });
 window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     if (ui.mode !== 'busy' && ui.mode !== 'title' && ui.mode !== 'over') cancel();
@@ -1128,4 +1136,4 @@ renderAll();
 showTitle();
 
 // ホーム画面に追加したときと、オフラインで開けるようにする
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) navigator.serviceWorker.register('sw.js').catch(() => { });

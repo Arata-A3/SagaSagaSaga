@@ -321,11 +321,35 @@ try {
     ok('少し待てば押せる', await waitFor(`ui.mode !== 'confirm'`));
     await shot('390x844-touch');
 
+    // Space で直前に押したボタンが押されない
+    await ev(`(()=>{ window.__sp = 0; const b = document.querySelector('#btnDanger'); b.addEventListener('click', () => window.__sp++); b.focus(); return true; })()`);
+    for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, code: 'Space', key: ' ', text: type === 'keyDown' ? ' ' : undefined, windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 });
+    await sleep(100);
+    ok('Space でボタンがもう一度押されない', await ev(`window.__sp === 0`));
+
+    // レベルアップなどの画面を開いた直後のタップは受け付けない
+    await ev(`OVERLAY_GUARD_MS = 400; true`);
+    await ev(`(()=>{ showOverlay('#levelup'); levelUpDone = () => { hideOverlay('#levelup'); levelUpDone = null; }; return true; })()`);
+    await clickSel('#levelup button');
+    ok('開いた直後の画面は閉じない', await ev(`!document.querySelector('#levelup').hidden`));
+    await sleep(450);
+    await clickSel('#levelup button');
+    ok('少し待てば閉じられる', await waitFor(`document.querySelector('#levelup').hidden`, 3000));
+    await ev(`OVERLAY_GUARD_MS = 0; true`);
+
+    // オフラインでも開ける
+    await setSize(1366, 768);
+    await ev(`Promise.race([navigator.serviceWorker.ready.then(() => true), new Promise(r => setTimeout(() => r(false), 5000))])`);
+    ok('オフライン用の保存ができる', await waitFor(`caches.match('./', { ignoreSearch: true }).then(r => !!r)`, 10000));
+    server.closeAllConnections(); await new Promise(r => server.close(r));
+    await send('Page.reload'); await sleep(1500);
+    ok('オフラインでも開き直せる', await waitFor(`typeof startGame === 'function' && !document.querySelector('#title').hidden`, 5000));
+
     ok('ページのエラーがない', errors.length === 0, errors.join(' | '));
 } catch (e) {
     fail++; console.log('FAIL 例外', e.stack || e);
 } finally {
     console.log(`\n${pass} 件成功 / ${fail} 件失敗`);
-    ws.close(); chrome.kill(); server.close();
+    ws.close(); chrome.kill(); if (server.listening) server.close();
     process.exit(fail ? 1 : 0);
 }
