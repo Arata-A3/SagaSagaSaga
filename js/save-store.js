@@ -76,7 +76,7 @@ const SaveStore = (() => {
     // 版が上がる前のセーブを残す
     function keepPrev(raw) { lsSet(key + '_prev', raw); idbSet(key + '_prev', raw); }
 
-    // 戦いが終わったときなど、続きの記録をなくす
+    // 続きの記録をすべてなくす
     function clear() {
         const keys = [key, key + '_bak_at'];
         for (let i = 1; i <= gens; i++) keys.push(bakKey(i));

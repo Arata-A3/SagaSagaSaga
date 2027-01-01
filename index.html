@@ -6,9 +6,9 @@
 <meta name="theme-color" content="#eef0f5">
 <meta name="description" content="マス目のマップで仲間を動かし、山賊に奪われた砦を取り戻すターン制のシミュレーションRPG。">
 <title>SSS</title>
-<link rel="icon" href="icon.svg?v=0.8" type="image/svg+xml">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=0.8">
-<link rel="manifest" href="manifest.webmanifest?v=0.8">
+<link rel="icon" href="icon.svg?v=0.9" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=0.9">
+<link rel="manifest" href="manifest.webmanifest?v=0.9">
 <meta property="og:type" content="website">
 <meta property="og:title" content="SSS">
 <meta property="og:description" content="マス目のマップで仲間を動かし、山賊に奪われた砦を取り戻すターン制のシミュレーションRPG。">
@@ -16,7 +16,7 @@
 <meta property="og:image" content="https://arata-a3.github.io/SagaSagaSaga/og-image.png">
 <meta name="twitter:card" content="summary">
 <script>try { const a = JSON.parse(localStorage.getItem('sss_settings') || '{}').appearance; if (a === 'light' || a === 'dark') document.documentElement.dataset.theme = a; } catch (e) { }</script>
-<link rel="stylesheet" href="style.css?v=0.8">
+<link rel="stylesheet" href="style.css?v=0.9">
 </head>
 <body>
 <div id="app">
@@ -37,7 +37,50 @@
     </div>
     <aside id="panel"></aside>
   </main>
-  <button id="ver" class="ver" type="button">v0.8</button>
+  <button id="ver" class="ver" type="button">v0.9</button>
+
+  <section id="hub" class="hub" hidden>
+    <div class="hub-top">
+      <h2 id="hubName"></h2>
+      <span id="hubGold" class="gold"></span>
+      <button id="btnHubSettings" class="icon-only" aria-label="設定"><span data-icon="sliders"></span></button>
+    </div>
+    <div class="hub-main">
+      <svg class="fort" viewBox="0 0 400 200" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
+        <rect class="f-sky" x="-600" width="1600" height="200"/>
+        <path class="f-hill" d="M-600 140 Q-450 100 -300 135 T0 150 Q70 105 150 138 T300 128 T400 138 Q550 100 700 135 T1000 140 V200 H-600Z"/>
+        <rect class="f-ground" x="-600" y="168" width="1600" height="32"/>
+        <path class="f-wall" d="M80 172 V92 h16 v-12 h16 v12 h16 v-12 h16 v12 h16 v-12 h16 v12 h80 v-12 h16 v12 h16 v-12 h16 v12 h16 v-12 h16 v12 h16 V172Z"/>
+        <path class="f-wall2" d="M168 172 V56 h12 v-12 h12 v12 h16 v-12 h12 v12 h12 v-12 h12 v12 V172Z"/>
+        <path class="f-gate" d="M184 172 V140 a16 16 0 0 1 32 0 V172Z"/>
+        <rect class="f-win" x="192" y="72" width="16" height="22" rx="8"/>
+        <rect class="f-win" x="110" y="118" width="12" height="16" rx="6"/>
+        <rect class="f-win" x="278" y="118" width="12" height="16" rx="6"/>
+        <path class="f-pole" d="M200 44 V14"/>
+        <path class="f-flag" d="M200 14 h26 l-6 7 l6 7 h-26Z"/>
+      </svg>
+      <div class="facs">
+        <button data-fac="sortie" class="fac main"><span data-icon="map"></span><span class="fn"><b>作戦室</b><small id="facSortie"></small></span></button>
+        <button data-fac="drill" class="fac"><span data-icon="target"></span><span class="fn"><b>訓練場</b><small>模擬戦で腕を磨く</small></span></button>
+        <button data-fac="units" class="fac"><span data-icon="users"></span><span class="fn"><b>兵舎</b><small>仲間の装備を整える</small></span></button>
+        <button data-fac="shop" class="fac"><span data-icon="bag"></span><span class="fn"><b>商人</b><small>出入りの商人から買う</small></span></button>
+        <button data-fac="talk" class="fac"><span data-icon="chat"></span><span class="fn"><b>食堂</b><small id="facTalk"></small></span></button>
+      </div>
+    </div>
+    <div id="hubPanel" class="hub-panel" hidden>
+      <div class="hp-head"><button id="btnPanelBack"><span data-icon="back"></span><span>もどる</span></button><h2 id="hpTitle"></h2></div>
+      <div id="hpBody" class="hp-body"></div>
+    </div>
+  </section>
+
+  <div id="talk" class="overlay talk" hidden>
+    <div class="talk-box">
+      <div id="talkWho" class="talk-who"></div>
+      <p id="talkText"></p>
+      <span class="talk-next" data-icon="down"></span>
+      <button id="btnTalkSkip" class="talk-skip">とばす</button>
+    </div>
+  </div>
 
   <div id="title" class="overlay" hidden>
     <div class="ov-box title-box">
@@ -63,7 +106,8 @@
     <div class="ov-box">
       <h2 id="resultTitle"></h2>
       <p id="resultText"></p>
-      <div class="btns col"><button id="btnAgain" class="primary">もう一度</button></div>
+      <p id="resultReward" class="reward" hidden></p>
+      <div class="btns col"><button id="btnAgain" hidden>もう一度</button><button id="btnToHub" class="primary">拠点へ</button></div>
     </div>
   </div>
 </div>
@@ -91,15 +135,21 @@
       <button id="btnPasteCode">セーブコードを貼り付ける</button>
     </div>
     <input type="file" id="importFile" accept=".txt,.json,text/plain,application/json" hidden>
-    <h3>戦い</h3>
-    <button id="btnRestart" class="danger">最初からやり直す</button>
+    <div id="battleSec" hidden>
+      <h3>戦い</h3>
+      <div class="grid2">
+        <button id="btnRestart" class="danger">この戦いをやり直す</button>
+        <button id="btnRetreat">拠点へ戻る</button>
+      </div>
+    </div>
   </div>
 </dialog>
 <div id="toast" class="toast" popover="manual"></div>
 
-<script src="version-history.js?v=0.8"></script>
-<script src="js/data.js?v=0.8"></script>
-<script src="js/save-store.js?v=0.8"></script>
-<script src="js/game.js?v=0.8"></script>
+<script src="version-history.js?v=0.9"></script>
+<script src="js/data.js?v=0.9"></script>
+<script src="js/save-store.js?v=0.9"></script>
+<script src="js/hub.js?v=0.9"></script>
+<script src="js/game.js?v=0.9"></script>
 </body>
 </html>

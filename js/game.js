@@ -1,10 +1,10 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.8';
+const APP_VERSION = '0.9';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
-const SAVE_VERSION = 1;
+const SAVE_VERSION = 2;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 let OVERLAY_GUARD_MS = 400;
 
@@ -27,7 +27,9 @@ const unkey = (k) => [k % COLS, Math.floor(k / COLS)];
 const inMap = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const manhattan = (ax, ay, bx, by) => Math.abs(ax - bx) + Math.abs(ay - by);
-const terrAt = (x, y) => TERRAIN[MAP_ROWS[y][x]];
+let viewMap = 'ch1';
+const curRows = () => MAPS[game ? game.map : viewMap].rows;
+const terrAt = (x, y) => TERRAIN[curRows()[y][x]];
 const speedMul = () => (settings.speed === 'fast' ? 0.45 : 1);
 const wait = (ms) => new Promise(r => setTimeout(r, ms * speedMul()));
 const living = (team) => game.units.filter(u => u.alive && (!team || u.team === team));
@@ -74,26 +76,20 @@ function applyTheme() {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 // ---------- セーブ ----------
-function makeUnit(d) {
-    const u = JSON.parse(JSON.stringify(d));
-    u.hp = u.s.hp; u.exp = 0; u.acted = false; u.alive = true;
-    return u;
-}
-function newGame() {
-    game = { saveVersion: SAVE_VERSION, appVersion: APP_VERSION, turn: 1, phase: 'player', over: null, units: UNIT_DEFS.map(makeUnit) };
+// 記録は拠点の状態（camp）と、途中の戦い（battle）をまとめて 1 つにする
+function battleSnapshot() {
+    if (!game || game.over) return null;
+    return {
+        map: game.map, turn: game.turn, phase: game.phase, sortie: game.sortie, sup: game.sup,
+        units: game.units.map(u => ({ id: u.id, lv: u.lv, exp: u.exp, hp: u.hp, x: u.x, y: u.y, s: u.s, weapon: u.weapon, items: u.items, acted: u.acted, alive: u.alive })),
+    };
 }
 function saveGame() {
-    if (resetting || !game) return;
-    if (game.over) SaveStore.clear();
-    else SaveStore.write(JSON.stringify(game));
+    if (resetting || !camp) return;
+    SaveStore.write(JSON.stringify({ saveVersion: SAVE_VERSION, appVersion: APP_VERSION, ...camp, battle: battleSnapshot() }));
 }
 function validSave(raw) {
-    try {
-        const p = JSON.parse(raw);
-        if (!p || !Array.isArray(p.units) || !p.units.length) return false;
-        sanitize(p);
-        return true;
-    } catch (e) { return false; }
+    try { parseSave(raw); return true; } catch (e) { return false; }
 }
 async function readSave() {
     const r = await SaveStore.read(validSave);
@@ -101,13 +97,13 @@ async function readSave() {
     const p = JSON.parse(r.raw);
     if (p.appVersion !== APP_VERSION) SaveStore.keepPrev(r.raw);
     if (r.from !== 'main') toast('予備の記録から戻しました');
-    return sanitize(p);
+    return parseSave(r.raw);
 }
 SaveStore.init({ key: SAVE_KEY });
 
 // ---------- 記録の書き出しと読み込み ----------
 async function currentSaveRaw() {
-    if (game && !game.over) saveGame();
+    saveGame();
     const r = await SaveStore.read(validSave);
     return r ? r.raw : null;
 }
@@ -157,28 +153,6 @@ function toast(msg) {
     catch (e) { el.classList.add('show'); }
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { try { el.hidePopover(); } catch (e) { } el.classList.remove('show'); }, 2600);
-}
-function sanitize(p) {
-    const units = UNIT_DEFS.map(d => {
-        const u = makeUnit(d);
-        const s = p.units.find(v => v && v.id === d.id);
-        if (!s) return u;
-        ['lv', 'exp', 'hp', 'x', 'y'].forEach(k => { if (Number.isFinite(s[k])) u[k] = s[k]; });
-        if (s.s) STAT_KEYS.forEach(k => { if (Number.isFinite(s.s[k])) u.s[k] = s.s[k]; });
-        u.lv = clamp(u.lv | 0, 1, MAX_LV);
-        u.exp = clamp(u.exp | 0, 0, 99);
-        u.hp = clamp(u.hp | 0, 0, u.s.hp);
-        u.acted = !!s.acted;
-        u.alive = s.alive !== false && u.hp > 0;
-        if (!inMap(u.x, u.y)) { u.x = d.x; u.y = d.y; }
-        return u;
-    });
-    const lord = units.find(u => u.lord);
-    if (!lord.alive || !units.find(u => u.boss).alive) throw new Error('finished save');
-    return {
-        saveVersion: SAVE_VERSION, appVersion: APP_VERSION, turn: Number.isFinite(p.turn) ? Math.max(1, p.turn | 0) : 1,
-        phase: p.phase === 'enemy' ? 'enemy' : 'player', over: null, units,
-    };
 }
 setInterval(() => saveGame(), 10000);
 window.addEventListener('beforeunload', () => saveGame());
@@ -243,20 +217,28 @@ function dangerTiles(list) {
 function linkCount(u, x = u.x, y = u.y) {
     return Math.min(LINK_MAX, living(u.team).filter(v => v !== u && manhattan(v.x, v.y, x, y) === 1).length);
 }
+// 連携で上がる命中・回避。絆が深い相手ほど大きい
+function linkBonus(u, x = u.x, y = u.y) {
+    const vs = living(u.team).filter(v => v !== u && manhattan(v.x, v.y, x, y) === 1).map(v => LINK_BONUS + SUPPORT_BONUS * supportLv(u, v)).sort((p, q) => q - p);
+    return vs.slice(0, LINK_MAX).reduce((p, q) => p + q, 0);
+}
 // a が d を攻撃するときの数。o.ap / o.dp は仮の位置、o.init は仕掛けた側、o.moved は仕掛けた側が動いたマス数
 function calc(a, d, r, o = {}) {
     const w = WEAPONS[a.weapon];
     if (w.staff || r < w.min || r > w.max) return null;
     const ap = o.ap || a, dp = o.dp || d, dTerr = terrAt(dp.x, dp.y);
     const notes = [];
-    let dmgUp = 0, defUp = 0, hitUp = linkCount(a, ap.x, ap.y) * LINK_BONUS, avoidUp = linkCount(d, dp.x, dp.y) * LINK_BONUS, critUp = 0;
+    let dmgUp = 0, defUp = 0, hitUp = linkBonus(a, ap.x, ap.y), avoidUp = linkBonus(d, dp.x, dp.y), critUp = 0;
     if (a.skill === 'rally' && a.hp * 2 <= a.s.hp) { dmgUp += 3; notes.push([a, 'rally']); }
     if (a.skill === 'charge' && o.init === a && o.moved > 0) { dmgUp += Math.min(4, o.moved); notes.push([a, 'charge']); }
     if (a.skill === 'aim' && o.init === a && !o.moved) { hitUp += 20; critUp += 10; notes.push([a, 'aim']); }
     if (a.skill === 'backswing' && o.init && o.init !== a) { dmgUp += 3; notes.push([a, 'backswing']); }
     if (d.skill === 'guard' && o.init && o.init !== d) { defUp += 4; notes.push([d, 'guard']); }
+    if (a.skill === 'focus' && !linkCount(a, ap.x, ap.y)) { hitUp += 15; critUp += 10; notes.push([a, 'focus']); }
+    if (d.skill === 'sidestep' && o.init && o.init !== d) { avoidUp += 20; notes.push([d, 'sidestep']); }
+    const atk = w.magic ? a.s.mag : a.s.str, guard = w.magic ? d.s.res : d.s.def;
     return {
-        dmg: Math.max(0, a.s.str + w.might + dmgUp - (d.s.def + dTerr.def + defUp)),
+        dmg: Math.max(0, atk + w.might + dmgUp - (guard + dTerr.def + defUp)),
         hit: clamp(a.s.skl * 2 + Math.floor(a.s.lck / 2) + w.hit + hitUp - (d.s.spd * 2 + d.s.lck + dTerr.avoid + avoidUp), 0, 100),
         crit: clamp(Math.floor(a.s.skl / 2) + w.crit + critUp - d.s.lck, 0, 100),
         doubles: a.s.spd >= d.s.spd + 4,
@@ -360,6 +342,7 @@ async function doCombat(a, d, moved = 0) {
     if (D) seq.push([d, a, D]);
     if (A.doubles) seq.push([a, d, A]);
     if (D && D.doubles) seq.push([d, a, D]);
+    if (sup && a.team === 'player') addSup(a, sup.u, 2);
     const dealt = new Set();
     let killer = null;
     ui.combat = { a, d };
@@ -421,22 +404,59 @@ function levelUp(u) {
 let levelUpDone = null;
 $('#levelup').addEventListener('click', () => { if (levelUpDone) levelUpDone(); });
 
+function addSup(a, b, n) {
+    const k = pairKey(a.id, b.id);
+    if (SUPPORTS[k]) game.sup[k] = (game.sup[k] || 0) + n;
+}
 function checkOver() {
     if (game.over) return true;
-    const lord = game.units.find(u => u.lord), boss = game.units.find(u => u.boss);
+    const lord = game.units.find(u => u.lord);
     if (!lord.alive) game.over = 'lose';
-    else if (!boss.alive) game.over = 'win';
-    if (game.over) { saveGame(); showResult(); return true; }
+    else if (MAPS[game.map].goal === 'boss' ? !game.units.find(u => u.boss).alive : !living('enemy').length) game.over = 'win';
+    if (game.over) { finishBattle(); showResult(); return true; }
     return false;
+}
+// 勝てば、育ち・持ち物・絆と褒賞を拠点の記録に入れる。負けたときは戦いの前のまま
+let afterBattle = null;
+function finishBattle() {
+    const map = MAPS[game.map];
+    afterBattle = { win: game.over === 'win', outro: null, joined: [] };
+    if (afterBattle.win) {
+        for (const u of game.units.filter(v => v.team === 'player')) {
+            const r = camp.roster[u.id];
+            r.lv = u.lv; r.exp = u.exp; r.s = { ...u.s }; r.items = [...u.items];
+        }
+        camp.gold = Math.min(999999, camp.gold + map.reward);
+        for (const k of Object.keys(game.sup)) { const s = supportOf(k); s.pts = Math.min(SUPPORT_NEED[SUPPORT_NEED.length - 1], s.pts + game.sup[k]); }
+        if (STORY.indexOf(game.map) === camp.chapter) {
+            const before = [...camp.joined];
+            camp.chapter++;
+            joinUpTo(camp);
+            afterBattle.outro = map.outro || null;
+            afterBattle.joined = camp.joined.filter(id => !before.includes(id));
+        }
+    }
+    saveGame();
 }
 function showResult() {
     ui.mode = 'over';
-    const win = game.over === 'win';
+    const win = game.over === 'win', map = MAPS[game.map];
     $('#resultTitle').textContent = win ? '勝利' : '敗北';
     $('#resultTitle').className = win ? 'win' : 'lose';
-    $('#resultText').textContent = win ? `${game.turn} ターンで砦を取り戻した` : 'リオが倒れた';
+    $('#resultText').textContent = win ? `${game.turn} ターンで${map.winText}` : `${HEROES[LORD_ID].name}が倒れた`;
+    $('#resultReward').textContent = win ? `褒賞 ${map.reward} ゴールド` : '';
+    $('#resultReward').hidden = !win;
+    $('#btnAgain').hidden = win;
     renderAll();
     showOverlay('#result');
+}
+async function toHub() {
+    hideOverlay('#result');
+    const a = afterBattle;
+    afterBattle = null;
+    if (a && a.outro) { game = null; renderAll(); await playScript(a.outro); }
+    showHub();
+    if (a) a.joined.forEach(id => toast(`${HEROES[id].name}が仲間になった`));
 }
 
 // ---------- 自軍の番 ----------
@@ -472,6 +492,10 @@ async function beginPlayerPhase(fresh) {
     if (fresh) living('player').forEach(u => { u.acted = false; });
     await banner(`ターン ${game.turn}`, '自軍の番', 'player');
     if (fresh) { await phaseHeal('player'); await circleHeal('player'); }
+    if (fresh && game.turn >= 2) {
+        const ps = living('player');
+        ps.forEach((p, i) => ps.slice(i + 1).forEach(q => { if (manhattan(p.x, p.y, q.x, q.y) === 1) addSup(p, q, 1); }));
+    }
     saveGame();
     ui.mode = 'idle';
     renderAll();
@@ -509,7 +533,7 @@ async function moveAndTarget(t) {
     const u = ui.sel, [x, y] = unkey(pickSpot(u, t));
     ui.mode = 'busy'; renderAll();
     if (x !== u.x || y !== u.y) await animateMove(u, pathTo(ui.reach, u, x, y));
-    const a = actionsFor(u).find(v => v.id !== 'wait');
+    const a = actionsFor(u).find(v => v.targets);
     ui.autoMove = true; ui.action = a.id; ui.targets = a.targets; ui.target = t; ui.mode = 'confirm';
     renderAll();
 }
@@ -530,6 +554,8 @@ function actionsFor(u) {
         const t = living('enemy').filter(e => calc(u, e, manhattan(u.x, u.y, e.x, e.y), { init: u }));
         if (t.length) list.push({ id: 'attack', label: '攻撃', icon: CLASSES[u.cls].icon, targets: t });
     }
+    const it = u.items.find(i => ITEMS[i] && ITEMS[i].heal);
+    if (it && u.hp < u.s.hp) list.push({ id: 'item', label: ITEMS[it].name, icon: ITEMS[it].icon, item: it });
     list.push({ id: 'wait', label: '待機', icon: 'check' });
     return list;
 }
@@ -537,6 +563,7 @@ function chooseAction(id) {
     const a = actionsFor(ui.sel).find(v => v.id === id);
     if (!a) return;
     if (id === 'wait') return finishUnit(ui.sel);
+    if (id === 'item') return useItem(ui.sel, a.item);
     ui.action = id; ui.targets = a.targets; ui.target = a.targets.length === 1 ? a.targets[0] : null;
     ui.mode = ui.target ? 'confirm' : 'target';
     renderAll();
@@ -548,6 +575,16 @@ async function execute() {
     if (ui.action === 'attack') await doCombat(u, t, manhattan(ui.origin.x, ui.origin.y, u.x, u.y));
     else await doHeal(u, t);
     if (game.over) return;
+    finishUnit(u);
+}
+async function useItem(u, it) {
+    ui.mode = 'busy'; renderAll();
+    const amt = Math.min(u.s.hp - u.hp, ITEMS[it].heal);
+    u.hp += amt;
+    u.items.splice(u.items.indexOf(it), 1);
+    addFloat(u.x, u.y, `+${amt}`, 'heal');
+    renderPanel();
+    await wait(550);
     finishUnit(u);
 }
 function finishUnit(u) {
@@ -699,7 +736,7 @@ function resize() {
 }
 function hash(x, y) { return ((x * 73856093) ^ (y * 19349663)) >>> 0; }
 function drawTerrain(x, y) {
-    const t = MAP_ROWS[y][x], s = tile, px = x * s, py = y * s;
+    const rows = curRows(), t = rows[y][x], s = tile, px = x * s, py = y * s;
     const fill = (c) => { ctx.fillStyle = c; ctx.fillRect(px, py, s, s); };
     ctx.lineWidth = Math.max(1, s / 22);
     if (t === 'W' || t === 'B') {
@@ -714,7 +751,7 @@ function drawTerrain(x, y) {
         ctx.stroke();
         if (t === 'B') {
             ctx.fillStyle = colors['t-bridge'];
-            const vertical = x > 0 && MAP_ROWS[y][x - 1] === 'W';
+            const vertical = x > 0 && rows[y][x - 1] === 'W';
             if (vertical) ctx.fillRect(px + s * 0.18, py, s * 0.64, s); else ctx.fillRect(px, py + s * 0.18, s, s * 0.64);
             ctx.strokeStyle = colors['t-mark'];
             ctx.beginPath();
@@ -904,6 +941,7 @@ function unitCard(u) {
           <div><span>移動</span><b>${mov(u)}</b></div></div>
         <div class="line">${iconSvg(CLASSES[u.cls].icon)}<span>${w.name}</span><small>${wInfo}</small></div>
         ${u.skill ? `<div class="line"><b class="sk">${SKILLS[u.skill].name}</b><small>${SKILLS[u.skill].desc}</small></div>` : ''}
+        ${(u.items || []).length ? `<div class="line">${iconSvg('flask')}<span>${u.items.map(i => ITEMS[i].name).join('・')}</span></div>` : ''}
         <div class="line">${terrainText(t)}</div>
       </div>`;
 }
@@ -915,11 +953,12 @@ function terrainText(t) {
     if (t.cost.foot === NO) fx.push('通れない');
     return `<span class="terr">${t.name}</span><small>${fx.join('・') || '効果なし'}</small>`;
 }
+function goalText(map) { return map.goal === 'boss' ? `${map.enemies.find(e => e.boss).name}を倒す` : '敵をすべて倒す'; }
 function goalCard() {
     const left = living('enemy').length;
     return `<div class="card goal">
-        <div class="row"><span class="tag win">勝利</span>ボルグを倒す</div>
-        <div class="row"><span class="tag lose">敗北</span>リオが倒れる</div>
+        <div class="row"><span class="tag win">勝利</span>${goalText(MAPS[game.map])}</div>
+        <div class="row"><span class="tag lose">敗北</span>${HEROES[LORD_ID].name}が倒れる</div>
         <div class="row muted">残りの敵 ${left} 人</div>
         ${ui.cursor ? `<div class="line">${terrainText(terrAt(ui.cursor.x, ui.cursor.y))}</div>` : ''}
       </div>`;
@@ -940,7 +979,7 @@ function forecastCard() {
     const col = (st) => st ? [`${st.dmg}${st.doubles ? '<i>×2</i>' : ''}`, st.hit, st.crit] : ['—', '—', '—'];
     const a = col(A), d = col(D);
     const notes = [...A.notes, ...(D ? D.notes : [])];
-    const tags = (v) => [linkCount(v) ? `連携+${linkCount(v) * LINK_BONUS}` : '', ...notes.filter(n => n[0] === v).map(n => SKILLS[n[1]].name)].filter(Boolean).map(x => `<span class="sk">${x}</span>`).join('');
+    const tags = (v) => [linkBonus(v) ? `連携+${linkBonus(v)}` : '', ...notes.filter(n => n[0] === v).map(n => SKILLS[n[1]].name)].filter(Boolean).map(x => `<span class="sk">${x}</span>`).join('');
     const extra = `<div class="fc-tags"><div>${tags(u)}</div><div>${tags(t)}</div></div>`
         + (sup ? `<div class="fc-sup">${iconSvg(CLASSES[sup.u.cls].icon)}<span><b>${sup.u.name}</b>の援護</span><small>威力 ${sup.st.dmg}・命中 ${sup.st.hit}</small></div>` : '');
     return `<div class="card fc">
@@ -1043,7 +1082,8 @@ function renderHeader() {
     $('#btnEnd').disabled = !free;
     $('#btnDanger').disabled = !game || ui.mode === 'title';
     $('#btnDanger').setAttribute('aria-pressed', String(ui.danger));
-    $('#btnRestart').disabled = ui.mode === 'busy';
+    $('#btnRestart').disabled = $('#btnRetreat').disabled = ui.mode === 'busy';
+    $('#battleSec').hidden = !game || !!game.over;
 }
 function renderAll() { renderHeader(); renderPanel(); renderPop(); }
 
@@ -1118,7 +1158,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { if (e.code === 'Space') e.preventDefault(); });
 window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
-    if (ui.mode !== 'busy' && ui.mode !== 'title' && ui.mode !== 'over') cancel();
+    if (game && !['busy', 'title', 'over', 'hub'].includes(ui.mode)) cancel();
 });
 let endArmed = 0;
 function disarmEnd() {
@@ -1142,7 +1182,8 @@ $('#btnEnd').addEventListener('click', () => {
     beginEnemyPhase(true);
 });
 $('#btnDanger').addEventListener('click', () => { ui.danger = !ui.danger; ui.inspect = null; renderHeader(); });
-$('#btnSettings').addEventListener('click', () => $('#settingsDlg').showModal());
+function openSettings() { renderHeader(); $('#settingsDlg').showModal(); }
+$('#btnSettings').addEventListener('click', openSettings);
 $('#settingsDlg').addEventListener('click', (e) => {
     const dlg = $('#settingsDlg');
     if (e.target === dlg) { dlg.close(); return; }
@@ -1156,22 +1197,45 @@ $('#settingsDlg').addEventListener('click', (e) => {
     else if (b.id === 'btnImportFile') $('#importFile').click();
     else if (b.id === 'btnPasteCode') { const t = prompt('セーブコードを貼り付けてください'); if (t) importSave(t); }
     else if (b.id === 'btnRestart') {
-        if (ui.mode === 'busy' || !confirm('この戦いを最初からやり直しますか？')) return;
+        if (!game || ui.mode === 'busy' || !confirm('この戦いを最初からやり直しますか？')) return;
         dlg.close();
-        hideOverlay('#result');
-        startGame(false);
+        startBattle(game.map, game.sortie);
+    } else if (b.id === 'btnRetreat') {
+        if (!game || ui.mode === 'busy' || !confirm('戦いをやめて拠点へ戻りますか？この戦いで得たものは残りません')) return;
+        dlg.close();
+        game = null;
+        saveGame();
+        showHub();
     }
 });
 
 // ---------- 起動 ----------
-async function startGame(cont) {
-    hideOverlay('#title');
-    game = cont ? await readSave() : null;
-    if (!game) newGame();
+// 出撃した仲間を並べて戦いを始める
+async function startBattle(mapId, sortie) {
+    hideOverlay('#result'); hideHub();
+    game = buildBattle(mapId, sortie, camp);
+    viewMap = mapId;
+    afterBattle = null;
     ui.danger = false; ui.inspect = null; ui.focus = null; ui.cursor = null;
     renderAll();
-    if (game.phase === 'enemy') await beginEnemyPhase(!cont);
-    else await beginPlayerPhase(!cont);
+    await beginPlayerPhase(true);
+}
+async function startGame(cont) {
+    hideOverlay('#title');
+    const r = cont ? await readSave() : null;
+    if (!r) {
+        camp = newCamp();
+        return startBattle(STORY[0], defaultSortie(STORY[0]));
+    }
+    camp = r.camp;
+    if (!r.battle) { saveGame(); return showHub(); }
+    hideHub();
+    game = r.battle;
+    viewMap = game.map;
+    ui.danger = false; ui.inspect = null; ui.focus = null; ui.cursor = null;
+    renderAll();
+    if (game.phase === 'enemy') await beginEnemyPhase(false);
+    else await beginPlayerPhase(false);
 }
 async function showTitle() {
     ui.mode = 'title';
@@ -1180,7 +1244,7 @@ async function showTitle() {
     $('#btnContinue').hidden = !(await readSave());
 }
 $('#btnNew').addEventListener('click', () => {
-    if (!$('#btnContinue').hidden && !confirm('今の戦いの記録は消えます。はじめからにしますか？')) return;
+    if (!$('#btnContinue').hidden && !confirm('今の記録は消えます。はじめからにしますか？')) return;
     startGame(false);
 });
 $('#importFile').addEventListener('change', async (e) => {
@@ -1189,8 +1253,10 @@ $('#importFile').addEventListener('change', async (e) => {
     if (f) importSave(await f.text());
 });
 $('#btnContinue').addEventListener('click', () => startGame(true));
-$('#btnAgain').addEventListener('click', () => { hideOverlay('#result'); startGame(false); });
+$('#btnAgain').addEventListener('click', () => { if (game) startBattle(game.map, game.sortie); });
+$('#btnToHub').addEventListener('click', toHub);
 
+initHub();
 fillIcons();
 applyTheme();
 new ResizeObserver(() => { resize(); renderPop(); }).observe($('#mapWrap'));

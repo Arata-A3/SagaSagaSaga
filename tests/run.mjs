@@ -108,7 +108,7 @@ try {
     // 選んで動かす・もどる
     await clickTile(4, 11);
     ok('リオを選ぶと移動の範囲が出る', await ev(`ui.mode === 'move' && ui.sel.id === 'rio' && ui.reach.tiles.size > 5`));
-    ok('川は移動の範囲に入らない', await ev(`[...ui.reach.tiles.keys()].every(k => MAP_ROWS[unkey(k)[1]][unkey(k)[0]] !== 'W')`));
+    ok('川は移動の範囲に入らない', await ev(`[...ui.reach.tiles.keys()].every(k => curRows()[unkey(k)[1]][unkey(k)[0]] !== 'W')`));
     await shot('pc-move');
     await clickTile(4, 8);
     ok('動くと行動の選択になる', await waitFor(`ui.mode === 'action'`) && await ev(`ui.sel.x === 4 && ui.sel.y === 8`));
@@ -226,20 +226,135 @@ try {
     await waitFor(`!document.querySelector('#levelup').hidden || !document.querySelector('#result').hidden`);
     if (await ev(`!document.querySelector('#levelup').hidden`)) await clickSel('#levelup button');
     ok('ボルグを倒すと勝利', await waitFor(`!document.querySelector('#result').hidden && game.over === 'win'`));
-    ok('終わった戦いのセーブは消える', await waitFor(`localStorage.getItem('sss_save') === null && SaveStore.read(() => true).then(r => !r)`, 3000));
+    ok('勝つと褒賞が入り、戦いの記録はなくなる', await waitFor(`(()=>{ const p = JSON.parse(localStorage.getItem('sss_save') || 'null'); return p && p.battle === null && p.gold === 800 && p.chapter === 1; })()`, 3000));
+    ok('勝ったときは「もう一度」を出さない', await ev(`document.querySelector('#btnAgain').hidden && document.querySelector('#resultReward').textContent.includes('800 ゴールド')`));
+    ok('育ちが拠点の記録に残る', await ev(`camp.roster.rio.exp === game.units.find(u=>u.id==='rio').exp && camp.roster.rio.lv === game.units.find(u=>u.id==='rio').lv`));
     await shot('pc-win');
 
-    // 負け: リオの HP を 1 にして敵の番
-    await clickSel('#btnAgain');
-    await waitFor(idle);
-    await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); r.hp = 1; r.x = 1; r.y = 7; Math.random = () => 0; renderAll(); })()`);
+    // 章の終わりの会話から拠点へ
+    await clickSel('#btnToHub');
+    ok('章の終わりの会話が出る', await waitFor(`!document.querySelector('#talk').hidden && document.querySelector('#talkText').textContent.length > 0`));
+    await shot('pc-talk');
+    await clickSel('#talk .talk-box');
+    ok('押すと次の言葉へ進む', await ev(`talkState && talkState.i === 1`));
+    await clickSel('#btnTalkSkip');
+    ok('拠点が出る', await waitFor(`!document.querySelector('#hub').hidden && ui.mode === 'hub' && game === null`));
+    ok('ティオが仲間になる', await ev(`camp.joined.includes('tio') && !!camp.roster.tio`));
+    ok('拠点に所持金が出る', await ev(`document.querySelector('#hubGold').textContent === '800 ゴールド'`));
+    ok('作戦室は第2章', await ev(`document.querySelector('#facSortie').textContent.includes('霧の渡し')`));
+    await shot('pc-hub');
+
+    // 商人
+    await clickSel('[data-fac="shop"]');
+    ok('商人の品が並ぶ', await ev(`document.querySelectorAll('#hpBody [data-buy]').length === SHOP.length`));
+    await shot('pc-shop');
+    await clickSel('[data-buy="steelSword"]');
+    ok('買うとお金が減り倉庫に入る', await ev(`camp.gold === 200 && camp.stock.weapons.steelSword === 1`));
+    ok('お金が足りない品は買えない', await ev(`document.querySelector('[data-buy="edgeSword"]').disabled`));
+    await clickSel('[data-buy="potion"]');
+    ok('傷薬を買える', await ev(`camp.gold === 150 && camp.stock.items.potion === 1`));
+    await clickSel('#btnPanelBack');
+
+    // 兵舎: 武器の持ち替えと持ち物
+    await clickSel('[data-fac="units"]');
+    await clickSel('[data-unit="rio"]');
+    await clickSel('[data-equip="steelSword"]');
+    ok('武器を持ち替えると前の武器は倉庫へ', await ev(`camp.roster.rio.weapon === 'steelSword' && camp.stock.weapons.sword === 1 && !camp.stock.weapons.steelSword`));
+    await clickSel('[data-unit="gard"]');
+    ok('合わない武器は出ない', await ev(`!document.querySelector('[data-equip="sword"]')`));
+    await clickSel('[data-unit="sena"]');
+    await clickSel('[data-give="potion"]');
+    ok('傷薬を持たせる', await ev(`camp.roster.sena.items.includes('potion') && !camp.stock.items.potion`));
+    await shot('pc-units');
+    await clickSel('[data-take="0"]');
+    ok('傷薬を預ける', await ev(`!camp.roster.sena.items.length && camp.stock.items.potion === 1`));
+    await clickSel('#btnPanelBack');
+
+    // 食堂: 絆がたまると会話でき、連携が強くなる
+    await ev(`(()=>{ camp.supports['gard+rio'] = { pts: 8, lv: 0 }; renderHub(); return true; })()`);
+    ok('新しい話の数が出る', await ev(`document.querySelector('#facTalk').textContent === '新しい話 1 件'`));
+    await clickSel('[data-fac="talk"]');
+    await shot('pc-dining');
+    ok('絆が足りない組は話せない', await ev(`document.querySelector('[data-talk="rio+yuno"]').disabled`));
+    await clickSel('[data-talk="gard+rio"]');
+    ok('仲間の会話が出る', await waitFor(`!document.querySelector('#talk').hidden`));
+    await clickSel('#btnTalkSkip');
+    ok('会話を見ると絆が深まる', await waitFor(`camp.supports['gard+rio'].lv === 1 && !document.querySelector('[data-talk="gard+rio"]:not([disabled])')`));
+    await clickSel('#btnPanelBack');
+
+    // 作戦室: 出撃する仲間を選ぶ
+    await clickSel('[data-fac="sortie"]');
+    ok('出撃の人数は決まった数', await ev(`panel.pick.length === 5 && panel.pick[0] === 'rio'`));
+    await clickSel('[data-pick="rio"]');
+    ok('リオは外せない', await ev(`panel.pick.includes('rio')`));
+    await clickSel('[data-pick="tio"]');
+    ok('いっぱいのときは足せない', await ev(`!panel.pick.includes('tio')`));
+    await clickSel('[data-pick="yuno"]');
+    await clickSel('[data-pick="tio"]');
+    ok('入れ替えられる', await ev(`panel.pick.includes('tio') && !panel.pick.includes('yuno')`));
+    await shot('pc-sortie');
+    await clickSel('[data-go="1"]');
+    ok('章のはじめの会話が出る', await waitFor(`!document.querySelector('#talk').hidden`));
+    await clickSel('#btnTalkSkip');
+    ok('第2章が始まる', await waitFor(`${idle} && game.map === 'ch2' && game.units.some(u => u.id === 'zain' && u.boss)`));
+    ok('選んだ仲間が出撃する', await ev(`game.units.some(u => u.id === 'tio') && !game.units.some(u => u.id === 'yuno')`));
+    ok('持ち替えた武器で出る', await ev(`game.units.find(u=>u.id==='rio').weapon === 'steelSword'`));
+    ok('勝利の条件が章に合う', await ev(`(()=>{ ui.focus = null; renderPanel(); return document.querySelector('#panel').textContent.includes('ザインを倒す'); })()`));
+    await shot('pc-ch2');
+
+    // 戦いの計算: 魔法・集中・見切り・深まった連携
+    ok('魔道書は魔力と魔防で計算', await ev(`(()=>{ const t = game.units.find(u=>u.id==='tio'), e = game.units.find(u=>u.id==='m1'); const d = calc(t, e, 1, { ap: { x: 99, y: 99 } }).dmg; return d === Math.max(0, t.s.mag + WEAPONS.fire.might - e.s.res - terrAt(e.x, e.y).def); })()`));
+    ok('スキル: 集中', await ev(`(()=>{ const t = game.units.find(u=>u.id==='tio'), e = game.units.find(u=>u.id==='m1'); const alone = calc(t, e, 1, { ap: { x: 0, y: 6 } }); const r = game.units.find(u=>u.id==='rio'); const ox = [r.x, r.y]; r.x = 1; r.y = 6; const near = calc(t, e, 1, { ap: { x: 0, y: 6 } }); r.x = ox[0]; r.y = ox[1]; return alone.notes.some(n => n[1] === 'focus') && !near.notes.some(n => n[1] === 'focus'); })()`));
+    ok('スキル: 見切り', await ev(`(()=>{ const z = game.units.find(u=>u.id==='zain'), r = game.units.find(u=>u.id==='rio'); return calc(r, z, 1, { init: r }).notes.some(n => n[1] === 'sidestep') && !calc(r, z, 1).notes.some(n => n[1] === 'sidestep'); })()`));
+    ok('絆が深いと連携が強い', await ev(`(()=>{ const U = id => game.units.find(u=>u.id===id); const r = U('rio'), g = U('gard'), s = U('sena'); const o = [g.x, g.y, s.x, s.y]; g.x = 20; s.x = 0; s.y = 5; const a = linkBonus(r, 1, 5); s.x = 20; g.x = 0; g.y = 5; const b = linkBonus(r, 1, 5); g.x = o[0]; g.y = o[1]; s.x = o[2]; s.y = o[3]; return a === LINK_BONUS && b === LINK_BONUS + SUPPORT_BONUS; })()`));
+
+    // 傷薬
+    await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); r.hp = 5; r.x = 4; r.y = 11; renderAll(); })()`);
+    await clickTile(4, 11); await clickTile(4, 11);
+    ok('傷薬が選べる', await waitFor(`!!document.querySelector('#pop button[data-act="item"]')`));
+    await clickSel('#pop button[data-act="item"]');
+    ok('傷薬で回復して 1 個減る', await waitFor(`${idle} && game.units.find(u=>u.id==='rio').hp === 15 && !game.units.find(u=>u.id==='rio').items.length`));
+
+    // 絆は隣り合って番を迎えるとたまる
+    await ev(`(()=>{ const U = id => game.units.find(u=>u.id===id); U('rio').x = 4; U('rio').y = 11; U('tio').x = 3; U('tio').y = 11; game.units.filter(u=>u.team==='enemy').forEach(u=>{ u.ai = 'hold'; }); game.sup = {}; renderAll(); })()`);
+    await clickSel('#btnEnd'); await clickSel('#btnEnd');
+    ok('隣り合って番を迎えると絆がたまる', await waitFor(`${idle} && game.turn === 2 && game.sup['rio+tio'] === 1`, 40000));
+
+    // 負け: 途中の育ちは残らず、「もう一度」と拠点を選べる
+    await ev(`(()=>{ game.units.find(u=>u.id==='tio').exp = 90; const r = game.units.find(u=>u.id==='rio'); r.hp = 1; const z = game.units.find(u=>u.id==='m4'); z.ai = 'charge'; r.x = z.x; r.y = z.y + 1; Math.random = () => 0; renderAll(); })()`);
     await clickSel('#btnEnd'); await clickSel('#btnEnd');
     ok('リオが倒れると敗北', await waitFor(`!document.querySelector('#result').hidden && game.over === 'lose'`, 30000));
+    ok('負けたときは「もう一度」を出す', await ev(`!document.querySelector('#btnAgain').hidden && document.querySelector('#resultReward').hidden`));
+    ok('負けた戦いの育ちは残らない', await ev(`camp.roster.tio.exp === 0 && camp.chapter === 1 && camp.gold === 150`));
+    await clickSel('#btnAgain');
+    ok('もう一度で同じ顔ぶれの戦い', await waitFor(`${idle} && game.map === 'ch2' && game.turn === 1 && game.units.some(u=>u.id==='tio')`));
+    await clickSel('#btnSettings');
+    ok('戦いの中は設定に拠点へ戻るが出る', await ev(`!document.querySelector('#battleSec').hidden`));
+    await clickSel('#btnRetreat');
+    ok('拠点へ戻れる', await waitFor(`!document.querySelector('#hub').hidden && game === null && JSON.parse(localStorage.getItem('sss_save')).battle === null`));
+    await clickSel('#btnHubSettings');
+    ok('拠点では戦いの項目を出さない', await ev(`document.querySelector('#battleSec').hidden`));
+    await clickSel('#btnCloseSettings');
+
+    // 訓練場: 敵が味方のレベルに合う
+    await ev(`(()=>{ camp.joined.forEach(id => { camp.roster[id].lv = 10; }); return true; })()`);
+    await clickSel('[data-fac="drill"]');
+    ok('訓練場は 4 人まで', await ev(`panel.pick.length === 4`));
+    await clickSel('[data-go="1"]');
+    ok('模擬戦の敵が味方に合わせて強い', await waitFor(`${idle} && game.map === 'drill' && game.units.filter(u=>u.team==='enemy').every(u => u.lv === 10 && u.s.hp > MAPS.drill.enemies.find(d=>d.id===u.id).s.hp)`));
+    ok('敵をすべて倒すと勝利', await ev(`(()=>{ game.units.filter(u=>u.team==='enemy').forEach(u=>{ u.alive = false; }); checkOver(); return game.over === 'win' && camp.gold === 300 && camp.chapter === 1; })()`));
+    await clickSel('#btnToHub');
+    ok('訓練のあとは会話なしで拠点', await waitFor(`!document.querySelector('#hub').hidden && document.querySelector('#talk').hidden`));
+
+    // 前の版の記録を読み替える
+    await ev(`(()=>{ const old = { saveVersion: 1, appVersion: '0.8', turn: 4, phase: 'player', units: HERO_IDS.filter(id=>HEROES[id].join===0).map(id => ({ id, lv: 3, exp: 10, hp: 5, x: 4, y: 9, s: HEROES[id].s, acted: false, alive: true })).concat([{ id: 'e1', hp: 0, alive: false, x: 1, y: 6, s: {}, lv: 2 }]) }; window.__old = JSON.stringify(old); return true; })()`);
+    ok('前の版の記録を第1章の途中として読む', await ev(`(()=>{ const r = parseSave(window.__old); return r.camp.chapter === 0 && r.camp.roster.rio.lv === HEROES.rio.lv && r.battle.units.find(u=>u.id==='rio').lv === 3 && r.battle && r.battle.map === 'ch1' && r.battle.turn === 4 && !r.battle.units.find(u=>u.id==='e1').alive && r.battle.sortie.length === 5; })()`));
+    ok('おかしな記録は読まない', await ev(`(()=>{ try { parseSave('{"roster":5}'); return false; } catch (e) { return true; } })()`));
 
     // 壊れたセーブ
     await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
     await send('Page.navigate', { url: URL_BASE }); await sleep(500);
-    await ev(`localStorage.setItem('sss_save', '{broken'); true`);
+    await ev(`(resetting = true, SaveStore.clear()).then(() => { localStorage.setItem('sss_save', '{broken'); return true; })`);
     await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
     await send('Page.navigate', { url: URL_BASE }); await sleep(800);
     ok('壊れたセーブでも起動し、退避される', await waitFor(`!document.querySelector('#title').hidden && document.querySelector('#btnContinue').hidden && localStorage.getItem('sss_save_corrupted') === '{broken'`, 3000));
@@ -261,7 +376,7 @@ try {
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `if (!sessionStorage.getItem('sss_k')) { sessionStorage.setItem('sss_k', '1'); localStorage.setItem('sss_save', '{bad'); }` }).then(r => freshScript = r.result.identifier);
     await send('Page.navigate', { url: URL_BASE }); await sleep(800);
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: freshScript }); freshScript = null;
-    ok('主が壊れても副から戻り、壊れた分は残る', await waitFor(`!document.querySelector('#btnContinue').hidden && localStorage.getItem('sss_save_corrupted') === '{bad' && JSON.parse(localStorage.getItem('sss_save')).turn === 3`, 3000));
+    ok('主が壊れても副から戻り、壊れた分は残る', await waitFor(`!document.querySelector('#btnContinue').hidden && localStorage.getItem('sss_save_corrupted') === '{bad' && JSON.parse(localStorage.getItem('sss_save')).battle.turn === 3`, 3000));
     await ev(`sessionStorage.removeItem('sss_k'); true`);
 
     await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
@@ -300,7 +415,7 @@ try {
     ok('head のスクリプトだけで明るさが当たる', await ev(`(()=>{ localStorage.setItem('sss_settings', JSON.stringify({appearance:'dark'})); delete document.documentElement.dataset.theme; new Function(document.head.querySelector('script').textContent)(); const r = document.documentElement.dataset.theme === 'dark'; localStorage.setItem('sss_settings', JSON.stringify(settings)); applyTheme(); return r; })()`));
 
     // 絵文字と括弧
-    const emo = await ev(`(async()=>{ const t = [document.body.innerText, ...await Promise.all(['index.html','js/game.js','js/data.js'].map(async f => (await fetch(f)).text()))]; return [...new Set(t.join('').match(/\\p{Extended_Pictographic}/gu) || [])]; })()`);
+    const emo = await ev(`(async()=>{ const t = [document.body.innerText, ...await Promise.all(['index.html','js/game.js','js/data.js','js/hub.js'].map(async f => (await fetch(f)).text()))]; return [...new Set(t.join('').match(/\\p{Extended_Pictographic}/gu) || [])]; })()`);
     ok('絵文字がない', emo.length === 0, emo.join(''));
 
     // 画面の大きさごと
