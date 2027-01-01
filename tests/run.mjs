@@ -57,7 +57,7 @@ async function setSize(w, h, mobile = false) {
 let freshScript = null;
 async function open(fresh = true) {
     await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
-    if (fresh) await send('Page.addScriptToEvaluateOnNewDocument', { source: `if (!sessionStorage.getItem('sss_t')) { sessionStorage.setItem('sss_t', '1'); ['sss_save','sss_save_corrupted','sss_settings'].forEach(k => localStorage.removeItem(k)); }` }).then(r => freshScript = r.result.identifier);
+    if (fresh) await send('Page.addScriptToEvaluateOnNewDocument', { source: `if (!sessionStorage.getItem('sss_t')) { sessionStorage.setItem('sss_t', '1'); Object.keys(localStorage).filter(k => k.startsWith('sss_')).forEach(k => localStorage.removeItem(k)); indexedDB.deleteDatabase('sss'); }` }).then(r => freshScript = r.result.identifier);
     await send('Page.navigate', { url: URL_BASE }); await sleep(800);
     if (freshScript) { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: freshScript }); freshScript = null; await ev(`sessionStorage.removeItem('sss_t'); true`); }
     await ev(`OVERLAY_GUARD_MS = 0; settings.speed = 'fast'; true`);
@@ -98,6 +98,7 @@ try {
     await setSize(1366, 768);
     await open();
     ok('タイトルが出る', await ev(`!document.querySelector('#title').hidden`));
+    await sleep(300);
     ok('つづきからは出ない', await ev(`document.querySelector('#btnContinue').hidden`));
     await shot('pc-title');
     await clickSel('#btnNew');
@@ -202,7 +203,7 @@ try {
     await send('Page.navigate', { url: 'about:blank' }); await sleep(300);
     await send('Page.navigate', { url: URL_BASE }); await sleep(800);
     await ev(`OVERLAY_GUARD_MS = 0; settings.speed = 'fast'; true`);
-    ok('つづきからが出る', await ev(`!document.querySelector('#btnContinue').hidden`));
+    ok('つづきからが出る', await waitFor(`!document.querySelector('#btnContinue').hidden`, 3000));
     await clickSel('#btnContinue');
     await waitFor(idle);
     ok('続きの状態が同じ', await ev(`JSON.stringify(game.units.map(u => [u.id, u.x, u.y, u.hp, u.acted]))`) === before);
@@ -225,7 +226,7 @@ try {
     await waitFor(`!document.querySelector('#levelup').hidden || !document.querySelector('#result').hidden`);
     if (await ev(`!document.querySelector('#levelup').hidden`)) await clickSel('#levelup button');
     ok('ボルグを倒すと勝利', await waitFor(`!document.querySelector('#result').hidden && game.over === 'win'`));
-    ok('終わった戦いのセーブは消える', await ev(`localStorage.getItem('sss_save') === null`));
+    ok('終わった戦いのセーブは消える', await waitFor(`localStorage.getItem('sss_save') === null && SaveStore.read(() => true).then(r => !r)`, 3000));
     await shot('pc-win');
 
     // 負け: リオの HP を 1 にして敵の番
@@ -241,7 +242,46 @@ try {
     await ev(`localStorage.setItem('sss_save', '{broken'); true`);
     await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
     await send('Page.navigate', { url: URL_BASE }); await sleep(800);
-    ok('壊れたセーブでも起動し、退避される', await ev(`!document.querySelector('#title').hidden && document.querySelector('#btnContinue').hidden && localStorage.getItem('sss_save_corrupted') === '{broken'`));
+    ok('壊れたセーブでも起動し、退避される', await waitFor(`!document.querySelector('#title').hidden && document.querySelector('#btnContinue').hidden && localStorage.getItem('sss_save_corrupted') === '{broken'`, 3000));
+
+    // 記録: 主が消えても副から戻る・壊れても戻る・版が上がる前を残す・書き出して読み込む
+    await clickSel('#btnNew'); await ev(`OVERLAY_GUARD_MS = 0; settings.speed='fast'; true`); await waitFor(idle);
+    await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); r.x = 4; r.y = 10; game.turn = 3; saveGame(); return true; })()`);
+    await sleep(500);
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `if (!sessionStorage.getItem('sss_k')) { sessionStorage.setItem('sss_k', '1'); localStorage.removeItem('sss_save'); }` }).then(r => freshScript = r.result.identifier);
+    await send('Page.navigate', { url: URL_BASE }); await sleep(800);
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: freshScript }); freshScript = null;
+    ok('主が消えても副から戻る', await waitFor(`!document.querySelector('#btnContinue').hidden && !!localStorage.getItem('sss_save')`, 3000));
+    ok('戻したことを知らせる', await ev(`document.querySelector('#toast').matches(':popover-open') && document.querySelector('#toast').textContent.includes('予備')`));
+    await shot('pc-toast');
+    await ev(`sessionStorage.removeItem('sss_k'); true`);
+
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `if (!sessionStorage.getItem('sss_k')) { sessionStorage.setItem('sss_k', '1'); localStorage.setItem('sss_save', '{bad'); }` }).then(r => freshScript = r.result.identifier);
+    await send('Page.navigate', { url: URL_BASE }); await sleep(800);
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: freshScript }); freshScript = null;
+    ok('主が壊れても副から戻り、壊れた分は残る', await waitFor(`!document.querySelector('#btnContinue').hidden && localStorage.getItem('sss_save_corrupted') === '{bad' && JSON.parse(localStorage.getItem('sss_save')).turn === 3`, 3000));
+    await ev(`sessionStorage.removeItem('sss_k'); true`);
+
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `if (!sessionStorage.getItem('sss_k')) { sessionStorage.setItem('sss_k', '1'); const p = JSON.parse(localStorage.getItem('sss_save')); p.appVersion = '0.0'; localStorage.setItem('sss_save', JSON.stringify(p)); localStorage.removeItem('sss_save_prev'); }` }).then(r => freshScript = r.result.identifier);
+    await send('Page.navigate', { url: URL_BASE }); await sleep(800);
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: freshScript }); freshScript = null;
+    ok('版が上がる前の記録を残す', await waitFor(`(JSON.parse(localStorage.getItem('sss_save_prev') || '{}').appVersion === '0.0')`, 3000));
+    await ev(`sessionStorage.removeItem('sss_k'); OVERLAY_GUARD_MS = 0; settings.speed='fast'; true`);
+
+    const code = await ev(`SaveStore.toCode(localStorage.getItem('sss_save'))`);
+    ok('セーブコードが作れる', /^SSS1:/.test(code) && await ev(`SaveStore.fromCode(${JSON.stringify(code)}) === localStorage.getItem('sss_save')`));
+    await clickSel('#btnNew'); await ev(`OVERLAY_GUARD_MS = 0; settings.speed='fast'; true`); await waitFor(idle);
+    ok('はじめからでターン 1', await ev(`game.turn === 1`));
+    await ev(`importSave(${JSON.stringify(code)}).then(() => true)`);
+    ok('書き出したコードを読み込める', await waitFor(`${idle} && game.turn === 3 && game.units.find(u=>u.id==='rio').y === 10`, 5000));
+    ok('壊れたコードは読み込まない', await ev(`importSave('SSS1:@@@').then(r => r === false && game.turn === 3)`));
+    await clickSel('#btnSettings');
+    await shot('pc-settings-save');
+    await clickSel('#btnCloseSettings');
+    await ev(`SaveStore.clear().then(() => true)`);
 
     // 明るさ
     await ev(`localStorage.removeItem('sss_save_corrupted'); true`);

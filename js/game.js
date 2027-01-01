@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.7';
+const APP_VERSION = '0.8';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 1;
@@ -84,23 +84,79 @@ function newGame() {
 }
 function saveGame() {
     if (resetting || !game) return;
-    try {
-        if (game.over) localStorage.removeItem(SAVE_KEY);
-        else localStorage.setItem(SAVE_KEY, JSON.stringify(game));
-    } catch (e) { console.error(e); }
+    if (game.over) SaveStore.clear();
+    else SaveStore.write(JSON.stringify(game));
 }
-function readSave() {
-    let raw = null;
-    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { }
-    if (!raw) return null;
+function validSave(raw) {
     try {
         const p = JSON.parse(raw);
-        if (!p || !Array.isArray(p.units) || !p.units.length) throw new Error('invalid save');
-        return sanitize(p);
+        if (!p || !Array.isArray(p.units) || !p.units.length) return false;
+        sanitize(p);
+        return true;
+    } catch (e) { return false; }
+}
+async function readSave() {
+    const r = await SaveStore.read(validSave);
+    if (!r) return null;
+    const p = JSON.parse(r.raw);
+    if (p.appVersion !== APP_VERSION) SaveStore.keepPrev(r.raw);
+    if (r.from !== 'main') toast('予備の記録から戻しました');
+    return sanitize(p);
+}
+SaveStore.init({ key: SAVE_KEY });
+
+// ---------- 記録の書き出しと読み込み ----------
+async function currentSaveRaw() {
+    if (game && !game.over) saveGame();
+    const r = await SaveStore.read(validSave);
+    return r ? r.raw : null;
+}
+async function exportFile() {
+    const raw = await currentSaveRaw();
+    if (!raw) { toast('続きの記録がありません'); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([SaveStore.toCode(raw)], { type: 'text/plain' }));
+    a.download = `sss-save-${new Date().toISOString().slice(0, 10)}.txt`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('書き出しました');
+}
+async function copyCode() {
+    const raw = await currentSaveRaw();
+    if (!raw) { toast('続きの記録がありません'); return; }
+    try { await navigator.clipboard.writeText(SaveStore.toCode(raw)); toast('セーブコードをコピーしました'); }
+    catch (e) { prompt('セーブコード', SaveStore.toCode(raw)); }
+}
+async function importSave(text) {
+    const raw = SaveStore.fromCode(text);
+    if (!raw || !validSave(raw)) { toast('読み込めない記録です'); return false; }
+    if (ui.mode === 'busy') { toast('敵の番が終わってから読み込んでください'); return false; }
+    if (!confirm('今の記録を、読み込んだ記録で置き換えますか？')) return false;
+    const before = await currentSaveRaw();
+    try {
+        SaveStore.write(raw);
+        $('#settingsDlg').close();
+        hideOverlay('#result');
+        await startGame(true);
+        toast('記録を読み込みました');
+        return true;
     } catch (e) {
-        try { localStorage.setItem(SAVE_KEY + '_corrupted', raw); localStorage.removeItem(SAVE_KEY); } catch (_) { }
-        return null;
+        console.error(e);
+        if (before) SaveStore.write(before);
+        toast('読み込めませんでした');
+        return false;
     }
+}
+
+// ---------- 通知 ----------
+let toastTimer = 0;
+function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    try { if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); }
+    catch (e) { el.classList.add('show'); }
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { try { el.hidePopover(); } catch (e) { } el.classList.remove('show'); }, 2600);
 }
 function sanitize(p) {
     const units = UNIT_DEFS.map(d => {
@@ -1095,6 +1151,10 @@ $('#settingsDlg').addEventListener('click', (e) => {
     if (b.dataset.appearance) { settings.appearance = b.dataset.appearance; saveSettings(); applyTheme(); }
     else if (b.dataset.speed) { settings.speed = b.dataset.speed; saveSettings(); applyTheme(); }
     else if (b.id === 'btnCloseSettings') dlg.close();
+    else if (b.id === 'btnExport') exportFile();
+    else if (b.id === 'btnCopyCode') copyCode();
+    else if (b.id === 'btnImportFile') $('#importFile').click();
+    else if (b.id === 'btnPasteCode') { const t = prompt('セーブコードを貼り付けてください'); if (t) importSave(t); }
     else if (b.id === 'btnRestart') {
         if (ui.mode === 'busy' || !confirm('この戦いを最初からやり直しますか？')) return;
         dlg.close();
@@ -1106,21 +1166,27 @@ $('#settingsDlg').addEventListener('click', (e) => {
 // ---------- 起動 ----------
 async function startGame(cont) {
     hideOverlay('#title');
-    game = cont ? readSave() : null;
+    game = cont ? await readSave() : null;
     if (!game) newGame();
     ui.danger = false; ui.inspect = null; ui.focus = null; ui.cursor = null;
     renderAll();
     if (game.phase === 'enemy') await beginEnemyPhase(!cont);
     else await beginPlayerPhase(!cont);
 }
-function showTitle() {
+async function showTitle() {
     ui.mode = 'title';
-    $('#btnContinue').hidden = !readSave();
+    $('#btnContinue').hidden = true;
     showOverlay('#title');
+    $('#btnContinue').hidden = !(await readSave());
 }
 $('#btnNew').addEventListener('click', () => {
     if (!$('#btnContinue').hidden && !confirm('今の戦いの記録は消えます。はじめからにしますか？')) return;
     startGame(false);
+});
+$('#importFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f) importSave(await f.text());
 });
 $('#btnContinue').addEventListener('click', () => startGame(true));
 $('#btnAgain').addEventListener('click', () => { hideOverlay('#result'); startGame(false); });

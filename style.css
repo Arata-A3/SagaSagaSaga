@@ -59,7 +59,7 @@ header h1 { margin: 0; font-size: 18px; letter-spacing: .02em; }
 .phase.enemy { background: var(--red); }
 .phase:empty { display: none; }
 .hbtns { margin-left: auto; display: flex; gap: 6px; }
-.hbtns button, .btns button, .menu button, .pop button, .seg button, #btnRestart, .dlg-head button {
+.hbtns button, .btns button, .menu button, .pop button, .seg button, .grid2 button, #btnRestart, .dlg-head button {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     min-height: 40px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); white-space: nowrap;
 }
@@ -172,6 +172,17 @@ dialog.settings::backdrop { background: rgba(0, 0, 0, .5); }
 .seg button { flex: 1; padding: 6px 4px; font-size: 14px; }
 .seg button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 #btnRestart { width: 100%; color: var(--danger-btn); }
+.dlg-body .note { margin: 0 0 8px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.grid2 button { padding: 6px 4px; font-size: 13px; white-space: normal; }
+
+/* 通知 */
+.toast {
+    inset: auto; margin: 0; position: fixed; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+    width: max-content; max-width: min(92vw, 420px); padding: 10px 16px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--panel2); color: var(--text); font-size: 14px; box-shadow: 0 4px 16px rgba(0, 0, 0, .25); pointer-events: none;
+}
+.toast:not(:popover-open):not(.show) { display: none; }
 
 /* スマホ縦 */
 @media (max-width: 768px) {
