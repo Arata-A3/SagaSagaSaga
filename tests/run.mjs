@@ -82,7 +82,7 @@ async function clickTile(tx, ty) {
     await clickAt(p[0], p[1]);
 }
 async function clickSel(sel) {
-    const p = await ev(`(()=>{ const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null; const r = el.getBoundingClientRect(); return [r.left + r.width/2, r.top + r.height/2]; })()`);
+    const p = await ev(`(()=>{ const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null; el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect(); return [r.left + r.width/2, r.top + r.height/2]; })()`);
     if (!p) throw new Error('no element ' + sel);
     await clickAt(p[0], p[1]);
 }
@@ -436,6 +436,26 @@ try {
         await shot(`${w}x${h}-action`);
         await clickSel('#pop button[data-act="attack"]');
         await shot(`${w}x${h}-forecast`);
+        // 拠点の画面
+        await ev(`(()=>{ camp.chapter = 1; camp.gold = 3000; joinUpTo(camp); camp.supports['gard+rio'] = { pts: 8, lv: 0 }; game = null; showHub(); return true; })()`);
+        const hubFit = () => ev(`(()=>{ const bad = [...document.querySelectorAll('#hub *')].filter(e => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 1).map(e => e.id || e.className || e.tagName); const v = document.querySelector('#ver').getBoundingClientRect(); const sc = [...document.querySelectorAll('.hub-main, .hp-body')].filter(e => e.offsetParent).map(e => e.getBoundingClientRect().bottom); if (sc.some(y => y > v.top + v.height / 2)) bad.push('ver'); return { sw: document.documentElement.scrollWidth, bad: bad.slice(0, 5) }; })()`);
+        let hf = await hubFit();
+        ok(`${w}x${h} 拠点がはみ出さない`, hf.sw <= w && !hf.bad.length, JSON.stringify(hf));
+        await shot(`${w}x${h}-hub`);
+        for (const fac of ['sortie', 'units', 'shop', 'talk']) {
+            await clickSel(`[data-fac="${fac}"]`);
+            if (fac === 'units') await clickSel('[data-unit="rio"]');
+            hf = await hubFit();
+            ok(`${w}x${h} ${fac} がはみ出さない`, hf.sw <= w && !hf.bad.length, JSON.stringify(hf));
+            await shot(`${w}x${h}-${fac}`);
+            await clickSel('#btnPanelBack');
+        }
+        await clickSel('[data-fac="talk"]'); await clickSel('[data-talk="gard+rio"]');
+        await waitFor(`!document.querySelector('#talk').hidden`);
+        const tb = await ev(`(()=>{ const r = document.querySelector('#talk .talk-box').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1; })()`);
+        ok(`${w}x${h} 会話の枠が画面に入る`, tb);
+        await shot(`${w}x${h}-talkbox`);
+        await clickSel('#btnTalkSkip');
     }
     // 公開用のファイルと版がそろっているか
     const root = join(dirname(fileURLToPath(import.meta.url)), '..');

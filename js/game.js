@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.9';
+const APP_VERSION = '0.10';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 2;

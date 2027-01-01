@@ -237,14 +237,14 @@ dialog.settings::backdrop { background: rgba(0, 0, 0, .5); }
 
 /* 拠点 */
 .hub { position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; background: var(--bg);
-    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); gap: 8px; }
+    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); gap: 8px; }
 .hub[hidden] { display: none; }
 .hub-top { display: flex; align-items: center; gap: 10px; flex: none; }
 .hub-top h2 { margin: 0; font-size: 18px; }
 .gold { margin-left: auto; font-weight: 700; padding: 4px 12px; border-radius: 99px; background: var(--panel); border: 1px solid var(--line); }
 .hub-top button, .hp-head button { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
-.hub-main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; max-width: 760px; width: 100%; margin: 0 auto; overflow-y: auto; padding-bottom: 24px; }
-.fort { width: 100%; height: clamp(120px, 32vh, 240px); flex: none; border-radius: 14px; display: block; }
+.hub-main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; max-width: 760px; width: 100%; margin: 0 auto; overflow-y: auto; padding-bottom: 8px; }
+.fort { width: 100%; aspect-ratio: 2 / 1; height: auto; max-height: clamp(110px, 32vh, 240px); flex: none; border-radius: 14px; display: block; }
 .f-sky { fill: var(--sky1); } .f-hill { fill: var(--hill1); } .f-ground { fill: var(--ground); }
 .f-wall { fill: var(--wall); } .f-wall2 { fill: var(--wall2); } .f-gate { fill: var(--gate); } .f-win { fill: var(--win); }
 .f-pole { stroke: var(--gate); stroke-width: 3; } .f-flag { fill: var(--flag); }
@@ -258,11 +258,11 @@ dialog.settings::backdrop { background: rgba(0, 0, 0, .5); }
 .fac.new::after { content: ''; position: absolute; top: 10px; right: 10px; width: 10px; height: 10px; border-radius: 50%; background: var(--red); }
 .fac.new small { color: var(--text); font-weight: 700; }
 .hub-panel { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; background: var(--bg); gap: 8px;
-    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
 .hub-panel[hidden] { display: none; }
 .hp-head { display: flex; align-items: center; gap: 12px; flex: none; max-width: 760px; width: 100%; margin: 0 auto; }
 .hp-head h2 { margin: 0; font-size: 18px; }
-.hp-body { flex: 1; min-height: 0; overflow-y: auto; max-width: 760px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; padding-bottom: 28px; }
+.hp-body { flex: 1; min-height: 0; overflow-y: auto; max-width: 760px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; padding-bottom: 8px; }
 .hp-body h3 { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
 .pick-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
 .pick-unit { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); text-align: left; min-height: 54px; }
@@ -322,4 +322,8 @@ dialog.settings::backdrop { background: rgba(0, 0, 0, .5); }
     .row-item .ri-main { flex-basis: calc(100% - 44px); }
     .row-item button, .row-item em.on, .row-item .ri-n { margin-left: auto; }
     .row-item .ri-n + button { margin-left: 0; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+    .fort { max-height: 90px; }
+    .fac { min-height: 52px; padding: 8px 12px; }
 }

@@ -1,6 +1,6 @@
 // ネットワーク優先で取り、取れないときだけ保存分を返す
 const CACHE = 'sagasagasaga-v3';
-const V = '0.9';
+const V = '0.10';
 const FILES = ['./', 'index.html', `style.css?v=${V}`, `version-history.js?v=${V}`, `js/data.js?v=${V}`, `js/save-store.js?v=${V}`, `js/hub.js?v=${V}`, `js/game.js?v=${V}`,
     'version.json', `icon.svg?v=${V}`, `apple-touch-icon.png?v=${V}`, `icon-192.png?v=${V}`, `icon-512.png?v=${V}`, `manifest.webmanifest?v=${V}`];
 
