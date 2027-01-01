@@ -1,7 +1,7 @@
 'use strict';
 // ゲームの進行・描画・入力
 
-const APP_VERSION = '0.11';
+const APP_VERSION = '0.12';
 const SAVE_KEY = 'sss_save';
 const SETTINGS_KEY = 'sss_settings';
 const SAVE_VERSION = 2;
@@ -49,11 +49,12 @@ const iconPath = (name) => pathCache[name] || (pathCache[name] = new Path2D(ICON
 
 // ---------- 設定と明るさ ----------
 function loadSettings() {
-    const d = { appearance: 'system', speed: 'normal' };
+    const d = { appearance: 'system', speed: 'normal', sound: 'on' };
     try {
         const p = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
         if (['system', 'light', 'dark'].includes(p.appearance)) d.appearance = p.appearance;
         if (['normal', 'fast'].includes(p.speed)) d.speed = p.speed;
+        if (['on', 'off'].includes(p.sound)) d.sound = p.sound;
     } catch (e) { }
     return d;
 }
@@ -72,6 +73,7 @@ function applyTheme() {
     if (meta) meta.content = colors.bg;
     document.querySelectorAll('[data-appearance]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.appearance === settings.appearance)));
     document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.speed === settings.speed)));
+    document.querySelectorAll('[data-sound]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.sound === settings.sound)));
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -293,6 +295,80 @@ async function lunge(a, d) {
     a.ox = 0; a.oy = 0;
 }
 function addFloat(x, y, text, kind) { floats.push({ x, y, text, kind, t0: performance.now() }); }
+// 武器ごとの当たりの絵。effects は描くたびに時間で消える
+let effects = [], shakeAt = 0;
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function addFx(kind, from, to, dur = 320, color = '') {
+    effects.push({ kind, fx: from.x, fy: from.y, tx: to.x, ty: to.y, t0: performance.now(), dur: dur * speedMul(), color });
+}
+function hitKind(x) {
+    const w = WEAPONS[x.weapon];
+    if (w.magic) return x.weapon === 'thunder' ? 'bolt' : 'burst';
+    return { lance: 'thrust', bow: 'pierce' }[w.type] || 'slash';
+}
+const magicColor = (x) => (x.weapon === 'thunder' ? '#ffe066' : x.weapon === 'fire' ? '#ff922b' : '#b197fc');
+// 離れた相手へは矢や魔法の玉を飛ばす
+async function shoot(a, d) {
+    const w = WEAPONS[a.weapon];
+    addFx(w.magic ? 'orb' : 'arrow', a, d, 240, w.magic ? magicColor(a) : '');
+    await wait(240);
+}
+async function dodge(u, from) {
+    if (reduceMotion.matches) return;
+    const dx = Math.sign(u.x - from.x), dy = Math.sign(u.y - from.y);
+    const px = dy ? 0.22 : 0, py = dx ? 0.22 : 0;
+    await tween(200, k => { const s = Math.sin(k * Math.PI); u.ox = px * s; u.oy = py * s; });
+    u.ox = 0; u.oy = 0;
+}
+
+// ---------- 効果音 ----------
+// 音のファイルは使わず、その場で作って鳴らす
+let actx = null;
+const sfxLog = [];
+function audio() {
+    if (!actx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        try { actx = new AC(); } catch (e) { return null; }
+    }
+    if (actx.state === 'suspended') actx.resume().catch(() => { });
+    return actx;
+}
+function tone(c, t, { type = 'sine', f0, f1 = f0, dur, vol = 0.2, delay = 0 }) {
+    const o = c.createOscillator(), g = c.createGain(), s = t + delay;
+    o.type = type;
+    o.frequency.setValueAtTime(f0, s); o.frequency.exponentialRampToValueAtTime(f1, s + dur);
+    g.gain.setValueAtTime(vol, s); g.gain.exponentialRampToValueAtTime(0.001, s + dur);
+    o.connect(g).connect(c.destination); o.start(s); o.stop(s + dur + 0.02);
+}
+function noise(c, t, { dur, vol = 0.2, freq = 1200, q = 1, delay = 0 }) {
+    const n = Math.floor(c.sampleRate * dur), buf = c.createBuffer(1, n, c.sampleRate), data = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) data[i] = Math.random() * 2 - 1;
+    const src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), s = t + delay;
+    src.buffer = buf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+    g.gain.setValueAtTime(vol, s); g.gain.exponentialRampToValueAtTime(0.001, s + dur);
+    src.connect(f).connect(g).connect(c.destination); src.start(s);
+}
+const SFX = {
+    swing: (c, t) => noise(c, t, { dur: 0.12, vol: 0.12, freq: 2500, q: 0.8 }),
+    shoot: (c, t) => noise(c, t, { dur: 0.1, vol: 0.1, freq: 4000, q: 2 }),
+    magic: (c, t) => tone(c, t, { f0: 300, f1: 900, dur: 0.22, vol: 0.12 }),
+    hit: (c, t) => { tone(c, t, { type: 'triangle', f0: 180, f1: 60, dur: 0.15, vol: 0.3 }); noise(c, t, { dur: 0.08, vol: 0.15, freq: 900 }); },
+    crit: (c, t) => { tone(c, t, { type: 'triangle', f0: 220, f1: 50, dur: 0.25, vol: 0.35 }); noise(c, t, { dur: 0.15, vol: 0.2, freq: 1500 }); tone(c, t, { type: 'square', f0: 1320, dur: 0.18, vol: 0.06, delay: 0.02 }); },
+    miss: (c, t) => noise(c, t, { dur: 0.15, vol: 0.08, freq: 3000, q: 1.5 }),
+    heal: (c, t) => [523, 659, 784].forEach((f, i) => tone(c, t, { f0: f, dur: 0.25, vol: 0.1, delay: i * 0.07 })),
+    level: (c, t) => [523, 659, 784, 1047].forEach((f, i) => tone(c, t, { type: 'triangle', f0: f, dur: 0.3, vol: 0.12, delay: i * 0.08 })),
+    down: (c, t) => tone(c, t, { type: 'sawtooth', f0: 300, f1: 70, dur: 0.4, vol: 0.08 }),
+};
+function sfx(name) {
+    if (settings.sound === 'off') return;
+    sfxLog.push(name); if (sfxLog.length > 50) sfxLog.shift();
+    const c = audio();
+    if (!c) return;
+    try { SFX[name](c, c.currentTime); } catch (e) { }
+}
+window.addEventListener('pointerdown', () => { if (actx && actx.state === 'suspended') actx.resume().catch(() => { }); }, true);
+
 function banner(title, sub, team) {
     const b = $('#banner');
     b.className = 'banner show ' + team;
@@ -314,21 +390,30 @@ document.querySelectorAll('.overlay').forEach(el => {
 async function strike(x, y, st) {
     const hit = Math.random() * 100 < st.hit;
     const crit = hit && Math.random() * 100 < st.crit;
-    await lunge(x, y);
+    const w = WEAPONS[x.weapon];
+    if (w.magic || w.type === 'bow' || manhattan(x.x, x.y, y.x, y.y) > 1) { sfx(w.magic ? 'magic' : 'shoot'); await shoot(x, y); }
+    else { sfx('swing'); await lunge(x, y); }
     let dmg = 0;
     if (hit) {
         dmg = st.dmg * (crit ? 3 : 1);
         y.hp = Math.max(0, y.hp - dmg);
         addFloat(y.x, y.y, crit ? `必殺 ${dmg}` : String(dmg), crit ? 'crit' : 'dmg');
         y.flash = performance.now();
+        addFx(hitKind(x), x, y);
+        if (crit) { addFx('crit', x, y, 380); shakeAt = performance.now(); }
+        sfx(crit ? 'crit' : 'hit');
+        renderPanel();
+        await wait(450);
     } else {
         addFloat(y.x, y.y, 'ミス', 'miss');
+        sfx('miss');
+        renderPanel();
+        await Promise.all([dodge(y, x), wait(450)]);
     }
-    renderPanel();
-    await wait(450);
     return dmg;
 }
 async function killUnit(u) {
+    sfx('down');
     await tween(450, k => { u.fade = 1 - k; });
     u.alive = false; delete u.fade;
 }
@@ -371,6 +456,8 @@ async function doHeal(h, t) {
     const amt = Math.min(t.s.hp - t.hp, WEAPONS[h.weapon].heal + h.s.mag);
     t.hp += amt;
     addFloat(t.x, t.y, `+${amt}`, 'heal');
+    addFx('heal', h, t, 600);
+    sfx('heal');
     renderPanel();
     await wait(550);
     await gainExp(h, 12);
@@ -405,6 +492,7 @@ function showGrowth(label, title, s, gains, mv) {
         `<div class="${gains[k] ? 'up' : ''}"><span>${STAT_NAMES[k]}</span><b>${s[k]}</b><i>${gains[k] ? '+' + gains[k] : ''}</i></div>`).join('')
         + (mv ? `<div class="up"><span>移動</span><b>${mv.to}</b><i>+${mv.to - mv.from}</i></div>` : '');
     showOverlay('#levelup');
+    sfx('level');
     return new Promise(res => { levelUpDone = () => { hideOverlay('#levelup'); levelUpDone = null; res(); }; });
 }
 let levelUpDone = null;
@@ -591,6 +679,8 @@ async function useItem(u, it) {
     u.hp += amt;
     u.items.splice(u.items.indexOf(it), 1);
     addFloat(u.x, u.y, `+${amt}`, 'heal');
+    addFx('heal', u, u, 600);
+    sfx('heal');
     renderPanel();
     await wait(550);
     finishUnit(u);
@@ -910,6 +1000,59 @@ function drawFloats(now) {
         ctx.globalAlpha = 1;
     }
 }
+function drawFx(now) {
+    const s = tile;
+    effects = effects.filter(e => now - e.t0 < e.dur);
+    const mid = (x, y) => [x * s + s / 2, y * s + s * 0.45];
+    for (const e of effects) {
+        const k = (now - e.t0) / e.dur;
+        const [fx, fy] = mid(e.fx, e.fy), [tx, ty] = mid(e.tx, e.ty);
+        const len = Math.hypot(tx - fx, ty - fy) || 1, ux = (tx - fx) / len, uy = (ty - fy) / len;
+        ctx.save();
+        ctx.lineCap = 'round';
+        if (e.kind === 'arrow') {
+            const x = fx + (tx - fx) * k, y = fy + (ty - fy) * k;
+            ctx.strokeStyle = '#f1f3f5'; ctx.lineWidth = Math.max(2, s / 18);
+            ctx.beginPath(); ctx.moveTo(x - ux * s * 0.35, y - uy * s * 0.35); ctx.lineTo(x, y); ctx.stroke();
+        } else if (e.kind === 'orb') {
+            const x = fx + (tx - fx) * k, y = fy + (ty - fy) * k;
+            ctx.shadowColor = e.color; ctx.shadowBlur = s * 0.4; ctx.fillStyle = e.color;
+            ctx.beginPath(); ctx.arc(x, y, s * 0.13, 0, Math.PI * 2); ctx.fill();
+        } else {
+            ctx.globalAlpha = 1 - k * k;
+            if (e.kind === 'slash') {
+                const a0 = Math.atan2(uy, ux) - 2.2;
+                ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(3, s / 10);
+                ctx.beginPath(); ctx.arc(tx, ty, s * 0.4, a0, a0 + 2.6 * Math.min(1, k * 2.5)); ctx.stroke();
+            } else if (e.kind === 'thrust') {
+                const r = Math.min(1, k * 3);
+                ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(3, s / 10);
+                ctx.beginPath(); ctx.moveTo(tx - ux * s * 0.55, ty - uy * s * 0.55); ctx.lineTo(tx - ux * s * 0.55 + ux * s * 0.9 * r, ty - uy * s * 0.55 + uy * s * 0.9 * r); ctx.stroke();
+            } else if (e.kind === 'pierce' || e.kind === 'crit') {
+                ctx.strokeStyle = e.kind === 'crit' ? '#ffd43b' : '#ffffff'; ctx.lineWidth = Math.max(2, s / 14);
+                const r0 = s * 0.15, r1 = s * (e.kind === 'crit' ? 0.7 : 0.45) * (0.5 + k / 2);
+                for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4 + 0.3; ctx.beginPath(); ctx.moveTo(tx + Math.cos(a) * r0, ty + Math.sin(a) * r0); ctx.lineTo(tx + Math.cos(a) * r1, ty + Math.sin(a) * r1); ctx.stroke(); }
+            } else if (e.kind === 'burst') {
+                ctx.strokeStyle = '#ff922b'; ctx.fillStyle = 'rgba(255,146,43,.35)'; ctx.lineWidth = Math.max(2, s / 12);
+                ctx.beginPath(); ctx.arc(tx, ty, s * (0.15 + 0.4 * k), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            } else if (e.kind === 'bolt') {
+                ctx.strokeStyle = '#ffe066'; ctx.lineWidth = Math.max(2, s / 12);
+                ctx.shadowColor = '#ffe066'; ctx.shadowBlur = s * 0.3;
+                ctx.beginPath(); ctx.moveTo(tx + s * 0.1, ty - s * 0.9);
+                [[-0.15, -0.55], [0.12, -0.35], [-0.1, -0.05], [0.05, 0.1]].forEach(([dx, dy]) => ctx.lineTo(tx + dx * s, ty + dy * s));
+                ctx.stroke();
+            } else if (e.kind === 'heal') {
+                ctx.strokeStyle = '#8ce99a'; ctx.lineWidth = Math.max(2, s / 14);
+                ctx.beginPath(); ctx.arc(tx, ty, s * (0.2 + 0.3 * k), 0, Math.PI * 2); ctx.stroke();
+                ctx.fillStyle = '#8ce99a';
+                for (let i = 0; i < 3; i++) { const x = tx + (i - 1) * s * 0.25, y = ty - s * 0.2 - k * s * 0.4 - (i % 2) * s * 0.1; ctx.fillRect(x - s * 0.04, y - s * 0.1, s * 0.08, s * 0.2); ctx.fillRect(x - s * 0.1, y - s * 0.04, s * 0.2, s * 0.08); }
+            }
+        }
+        ctx.restore();
+    }
+    const sk = (now - shakeAt) / 280;
+    canvas.style.translate = sk < 1 && !reduceMotion.matches ? `${(Math.random() - 0.5) * tile * 0.16 * (1 - sk)}px ${(Math.random() - 0.5) * tile * 0.16 * (1 - sk)}px` : '';
+}
 function draw(now) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, COLS * tile, ROWS * tile);
@@ -929,6 +1072,7 @@ function draw(now) {
         if (sup) drawCursorRect(sup.u.x, sup.u.y, '#8ce99a', now, true);
     }
     game.units.filter(u => u.alive).sort((a, b) => (a.ay ?? a.y) - (b.ay ?? b.y)).forEach(u => drawUnit(u, now));
+    drawFx(now);
     drawFloats(now);
 }
 function loop(now) { draw(now); requestAnimationFrame(loop); }
@@ -1199,6 +1343,7 @@ $('#settingsDlg').addEventListener('click', (e) => {
     if (!b) return;
     if (b.dataset.appearance) { settings.appearance = b.dataset.appearance; saveSettings(); applyTheme(); }
     else if (b.dataset.speed) { settings.speed = b.dataset.speed; saveSettings(); applyTheme(); }
+    else if (b.dataset.sound) { settings.sound = b.dataset.sound; saveSettings(); applyTheme(); if (settings.sound === 'on') sfx('heal'); }
     else if (b.id === 'btnCloseSettings') dlg.close();
     else if (b.id === 'btnExport') exportFile();
     else if (b.id === 'btnCopyCode') copyCode();

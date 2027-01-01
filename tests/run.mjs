@@ -321,6 +321,19 @@ try {
     ok('スキル: 集中', await ev(`(()=>{ const t = game.units.find(u=>u.id==='tio'), e = game.units.find(u=>u.id==='m1'); const alone = calc(t, e, 1, { ap: { x: 0, y: 6 } }); const r = game.units.find(u=>u.id==='rio'); const ox = [r.x, r.y]; r.x = 1; r.y = 6; const near = calc(t, e, 1, { ap: { x: 0, y: 6 } }); r.x = ox[0]; r.y = ox[1]; return alone.notes.some(n => n[1] === 'focus') && !near.notes.some(n => n[1] === 'focus'); })()`));
     ok('スキル: 見切り', await ev(`(()=>{ const z = game.units.find(u=>u.id==='zain'), r = game.units.find(u=>u.id==='rio'); return calc(r, z, 1, { init: r }).notes.some(n => n[1] === 'sidestep') && !calc(r, z, 1).notes.some(n => n[1] === 'sidestep'); })()`));
     ok('絆が深いと連携が強い', await ev(`(()=>{ const U = id => game.units.find(u=>u.id===id); const r = U('rio'), g = U('gard'), s = U('sena'); const o = [g.x, g.y, s.x, s.y]; g.x = 20; s.x = 0; s.y = 5; const a = linkBonus(r, 1, 5); s.x = 20; g.x = 0; g.y = 5; const b = linkBonus(r, 1, 5); g.x = o[0]; g.y = o[1]; s.x = o[2]; s.y = o[3]; return a === LINK_BONUS && b === LINK_BONUS + SUPPORT_BONUS; })()`));
+    // 戦いの演出と効果音
+    ok('攻撃すると武器に合った絵と音が出る', await ev(`(async()=>{ const t = game.units.find(u=>u.id==='tio'), r = game.units.find(u=>u.id==='rio'), e = game.units.find(u=>u.id==='m1'); const hp = e.hp; sfxLog.length = 0; const kinds = []; const spy = setInterval(() => effects.forEach(f => kinds.includes(f.kind) || kinds.push(f.kind)), 16); await strike(t, e, { hit: 100, crit: 0, dmg: 1 }); await strike(r, e, { hit: 100, crit: 100, dmg: 1 }); clearInterval(spy); e.hp = hp; return kinds.includes('orb') && kinds.includes('burst') && kinds.includes('slash') && kinds.includes('crit') && sfxLog.includes('magic') && sfxLog.includes('hit') && sfxLog.includes('crit') && shakeAt > 0; })()`));
+    ok('外れると相手がよける', await ev(`(async()=>{ const r = game.units.find(u=>u.id==='rio'), e = game.units.find(u=>u.id==='m1'); let moved = false; const spy = setInterval(() => { if (e.ox || e.oy) moved = true; }, 16); await strike(r, e, { hit: 0, crit: 0, dmg: 1 }); clearInterval(spy); return moved && !e.ox && !e.oy && sfxLog.includes('miss'); })()`));
+    for (const [who, ms, name] of [['tio', 90, 'pc-fx-orb'], ['tio', 160, 'pc-fx-burst'], ['rio', 140, 'pc-fx-slash']]) {
+        await ev(`(()=>{ settings.speed = 'normal'; const e = game.units.find(u=>u.id==='m1'); window.__hp = e.hp; window.__p = strike(game.units.find(u=>u.id==='${who}'), e, { hit: 100, crit: ${who === 'rio' ? 100 : 0}, dmg: 0 }); return true; })()`);
+        await sleep(ms + (who === 'tio' ? 240 : 180)); await shot(name);
+        await ev(`window.__p.then(() => { settings.speed = 'fast'; return true; })`);
+    }
+    await clickSel('#btnSettings'); await clickSel('[data-sound="off"]');
+    ok('効果音を切れる', await ev(`(async()=>{ sfxLog.length = 0; const r = game.units.find(u=>u.id==='rio'), e = game.units.find(u=>u.id==='m1'), hp = e.hp; await strike(r, e, { hit: 100, crit: 0, dmg: 1 }); e.hp = hp; return !sfxLog.length && JSON.parse(localStorage.getItem('sss_settings')).sound === 'off'; })()`));
+    await clickSel('[data-sound="on"]');
+    ok('効果音を戻せる', await ev(`settings.sound === 'on'`));
+    await clickSel('#btnCloseSettings');
 
     // 傷薬
     await ev(`(()=>{ const r = game.units.find(u=>u.id==='rio'); r.hp = 5; r.x = 4; r.y = 11; renderAll(); })()`);

@@ -6,9 +6,9 @@
 <meta name="theme-color" content="#eef0f5">
 <meta name="description" content="マス目のマップで仲間を動かし、山賊に奪われた砦を取り戻すターン制のシミュレーションRPG。">
 <title>SSS</title>
-<link rel="icon" href="icon.svg?v=0.11" type="image/svg+xml">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=0.11">
-<link rel="manifest" href="manifest.webmanifest?v=0.11">
+<link rel="icon" href="icon.svg?v=0.12" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=0.12">
+<link rel="manifest" href="manifest.webmanifest?v=0.12">
 <meta property="og:type" content="website">
 <meta property="og:title" content="SSS">
 <meta property="og:description" content="マス目のマップで仲間を動かし、山賊に奪われた砦を取り戻すターン制のシミュレーションRPG。">
@@ -16,7 +16,7 @@
 <meta property="og:image" content="https://arata-a3.github.io/SagaSagaSaga/og-image.png">
 <meta name="twitter:card" content="summary">
 <script>try { const a = JSON.parse(localStorage.getItem('sss_settings') || '{}').appearance; if (a === 'light' || a === 'dark') document.documentElement.dataset.theme = a; } catch (e) { }</script>
-<link rel="stylesheet" href="style.css?v=0.11">
+<link rel="stylesheet" href="style.css?v=0.12">
 </head>
 <body>
 <div id="app">
@@ -37,7 +37,7 @@
     </div>
     <aside id="panel"></aside>
   </main>
-  <button id="ver" class="ver" type="button">v0.11</button>
+  <button id="ver" class="ver" type="button">v0.12</button>
 
   <section id="hub" class="hub" hidden>
     <div class="hub-top">
@@ -126,6 +126,11 @@
       <button data-speed="normal">ふつう</button>
       <button data-speed="fast">速い</button>
     </div>
+    <h3>効果音</h3>
+    <div class="seg">
+      <button data-sound="on">鳴らす</button>
+      <button data-sound="off">鳴らさない</button>
+    </div>
     <h3>記録</h3>
     <p class="note">自動で保存し、予備も残しています。ブラウザのデータを消すときや、別の端末で続けるときは書き出してください。</p>
     <div class="grid2">
@@ -146,10 +151,10 @@
 </dialog>
 <div id="toast" class="toast" popover="manual"></div>
 
-<script src="version-history.js?v=0.11"></script>
-<script src="js/data.js?v=0.11"></script>
-<script src="js/save-store.js?v=0.11"></script>
-<script src="js/hub.js?v=0.11"></script>
-<script src="js/game.js?v=0.11"></script>
+<script src="version-history.js?v=0.12"></script>
+<script src="js/data.js?v=0.12"></script>
+<script src="js/save-store.js?v=0.12"></script>
+<script src="js/hub.js?v=0.12"></script>
+<script src="js/game.js?v=0.12"></script>
 </body>
 </html>
